@@ -1,6 +1,6 @@
 # orex
 
-![orex showing a session with tiled and floating panes, agent icons, and statuses](docs/screenshot.png)
+![orex with three sessions in the list, tabs named after their agents and directories, a tab waiting on a question, and tiled and floating panes](docs/screenshot.png)
 
 Rex on Omarchy, shortened to orex. [Rex](https://superlogical.com) keeps
 terminal sessions running on a server, and its Mac app shows them. Rex has
@@ -121,10 +121,10 @@ border between two panes to resize them.
 
 ## Settings
 
-The gear at the top of the session list (or Ctrl+,) opens every setting: text
-size, list width, focus following the mouse, desktop notifications, copying
-selections to the clipboard, remote hosts, and muted sessions. Changes apply
-right away.
+The gear at the bottom of the session list (or Ctrl+,) opens every setting:
+text size, list width, generated titles, focus following the mouse, desktop
+notifications, copying selections to the clipboard, remote hosts, muted
+sessions, and keyboard shortcuts. Changes apply right away.
 
 ![The settings panel](docs/settings.png)
 
