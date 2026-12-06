@@ -85,7 +85,9 @@ of its panes' icons stacked. A session folds with its chevron, and orex
 remembers which are folded. The field at the bottom filters tabs by title
 (Ctrl+Alt+F). The eye (Ctrl+Shift+.) turns on Activity, which lists every pane
 whose program reports a status, grouped as Rex groups it by priority: Blocked,
-Done, then Working. Each row names its session and shows the program's message,
+Done, then Working. A finished program stays under Done until you visit its pane,
+as in Rex, and comes back when it finishes again. Each row names its session and
+shows the program's message,
 scrolling when it's long. The menu next to the eye groups by session instead and
 includes idle programs; both are in Settings › Activity too.
 

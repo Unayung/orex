@@ -246,13 +246,19 @@ private:
     QColor quietLine() const;
     // What each pane runs, for the titles Rex generates: the foreground
     // process and its directory, and what the program reports (OSC 7501).
-    struct Program { QString process, cwd, app, msg; };
+    struct Program { QString process, cwd, app, msg, updated; };
     QHash<QString, Program> m_programs;
     bool m_preferGenerated = true;
     QString m_sidebarFilter;
     bool m_activityOnly = false;
     bool m_activityBySession = false;
     bool m_activityIdle = false;
+    // Finished programs you've visited: block -> the report's updated_at.
+    // ponytail: never pruned; entries are tiny, prune if it ever grows large.
+    QHash<QString, QString> m_seen;
+    void markSeen();
+    // A program's status as the list shows it: done or error you've seen is idle.
+    QString statusOf(const QString &blockId) const;
     QSet<QString> m_collapsed;  // "host/session" keys
     QString programName(const QString &blockId) const;
     QString shortDir(const Host *host, const QString &blockId) const;

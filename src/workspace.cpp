@@ -104,6 +104,10 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     m_preferGenerated = QSettings().value("preferGeneratedTitles", true).toBool();
     m_activityBySession = QSettings().value("activity/bySession", false).toBool();
     m_activityIdle = QSettings().value("activity/idle", false).toBool();
+    const QVariantMap seen = QSettings().value("activity/seen").toMap();
+    for (auto it = seen.cbegin(); it != seen.cend(); ++it)
+        m_seen.insert(it.key(), it.value().toString());
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, &Workspace::markSeen);
     for (const QString &key : QSettings().value("collapsedSessions").toStringList())
         m_collapsed.insert(key);
     // Older orex kept "host key|session ID"; IDs alone are what irex-push shares.
@@ -414,6 +418,35 @@ void Workspace::setActivityOnly(bool on) {
     emit sessionsChanged();  // even when no row changed, the button must show it
 }
 
+QString Workspace::statusOf(const QString &blockId) const {
+    const QString status = m_programStatus.value(blockId);
+    const bool finished = status == "done" || status == "error";
+    return finished && m_seen.contains(blockId) && m_seen.value(blockId) == m_programs.value(blockId).updated
+        ? QStringLiteral("idle") : status;
+}
+
+// Rex counts a finished program as unread until you visit its pane. A visit
+// is the pane focused in the session on screen while orex is in front; a new
+// report (a new updated_at) makes it unread again.
+void Workspace::markSeen() {
+    if (QGuiApplication::applicationState() != Qt::ApplicationActive)
+        return;
+    const QString block = activeWindowObject().value("focused_block_id").toString();
+    const QString status = m_programStatus.value(block);
+    if (block.isEmpty() || (status != "done" && status != "error"))
+        return;
+    const QString updated = m_programs.value(block).updated;
+    if (m_seen.contains(block) && m_seen.value(block) == updated)
+        return;
+    m_seen.insert(block, updated);
+    QVariantMap saved;
+    for (auto it = m_seen.cbegin(); it != m_seen.cend(); ++it)
+        saved.insert(it.key(), it.value());
+    QSettings().setValue("activity/seen", saved);
+    rebuildSessions();
+    styleBorder(block);
+}
+
 void Workspace::setActivityBySession(bool on) {
     if (on == m_activityBySession)
         return;
@@ -521,7 +554,7 @@ void Workspace::rebuildSessions() {
                 for (const QJsonValue &l : window.value("layers").toArray())
                     for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
                         const QString blockId = b.toObject().value("block_id").toString();
-                        const QString st = m_programStatus.value(blockId);
+                        const QString st = statusOf(blockId);
                         if (rank(st) > rank(tabStatus))
                             tabStatus = st;
                         bell = bell || m_bells.contains(blockId);
@@ -597,7 +630,7 @@ QVariantList Workspace::activity() const {
                 for (const QJsonValue &l : w.toObject().value("layers").toArray())
                     for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
                         const QString blockId = b.toObject().value("block_id").toString();
-                        const QString status = m_programStatus.value(blockId);
+                        const QString status = statusOf(blockId);
                         const QString agent = m_agents.value(blockId);
                         if (agent.isEmpty() && (status.isEmpty() || status == "idle"))
                             continue;
@@ -699,6 +732,7 @@ void Workspace::fetchSessionView(Host *host, const QString &sessionId) {
                             m_programStatus.insert(blockId, record.value("state").toString());
                             m_programs[blockId].app = record.value("effective_app").toString();
                             m_programs[blockId].msg = record.value("msg").toString();
+                            m_programs[blockId].updated = record.value("updated_at").toString();
                             programChanged(host, blockId);
                         }
                     });
@@ -764,7 +798,7 @@ QVariantList Workspace::windows() const {
                 const QString blockId = b.toObject().value("block_id").toString();
                 if (agent.isEmpty())
                     agent = m_agents.value(blockId);  // the first agent names the tab's icon
-                const QString s = m_programStatus.value(blockId);
+                const QString s = statusOf(blockId);
                 const auto rank = [](const QString &x) { return x == "blocked" || x == "error" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
                 if (rank(s) > rank(status))
                     status = s;
@@ -934,7 +968,14 @@ void Workspace::stepWindow(int delta) {
 }
 
 void Workspace::stepSession(int delta) {
+    // Rex cycles sessions, Activity on or off; Activity lists panes, so take
+    // the sessions from the hosts then.
     QStringList ids;
+    if (m_activityOnly) {
+        for (const Host *host : std::as_const(m_hosts))
+            for (const QVariant &s : host->sessions)
+                ids.append(s.toMap().value("session_id").toString());
+    }
     for (const QVariant &s : std::as_const(m_sessions))
         if (s.toMap().value("kind").toString() == "session")
             ids.append(s.toMap().value("session_id").toString());
@@ -1019,7 +1060,15 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
                                    program.msg != record.value("msg").toString();
                 program.app = record.value("effective_app").toString();
                 program.msg = record.value("msg").toString();
+                const bool again = program.updated != record.value("updated_at").toString() && m_programStatus.value(blockId) == now;
+                program.updated = record.value("updated_at").toString();
                 programStatusChanged(host, blockId, m_programStatus.value(blockId), now);
+                // The same state reported anew, such as the next done: unread again.
+                if (again) {
+                    rebuildSessions();
+                    styleBorder(blockId);
+                }
+                markSeen();
                 if (named)
                     programChanged(host, blockId);
             } else if (name == "program_status_removed") {
@@ -1096,6 +1145,7 @@ void Workspace::applyView(const QJsonObject &view) {
         setStatus(QString());
     emit viewChanged();
     layoutPanes();
+    markSeen();
 }
 
 void Workspace::layoutPanes() {
@@ -1508,7 +1558,7 @@ void Workspace::styleBorder(const QString &blockId) {
     const Pane pane = m_panes.value(blockId);
     if (!pane.border)
         return;
-    const QString status = m_programStatus.value(blockId);
+    const QString status = statusOf(blockId);
     const bool focused = blockId == focusedBlock() && m_paneSlots.size() > 1;
     pane.border->setFill(QColor(m_theme->background()));
     if (status == "blocked")
