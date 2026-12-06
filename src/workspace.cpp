@@ -400,6 +400,7 @@ void Workspace::setSidebarFilter(const QString &text) {
         return;
     m_sidebarFilter = text;
     rebuildSessions();
+    emit sessionsChanged();  // even when no row changed, the button must show it
 }
 
 void Workspace::setActivityOnly(bool on) {
@@ -407,6 +408,7 @@ void Workspace::setActivityOnly(bool on) {
         return;
     m_activityOnly = on;
     rebuildSessions();
+    emit sessionsChanged();  // even when no row changed, the button must show it
 }
 
 void Workspace::toggleCollapsed(const QString &hostKey, const QString &sessionId) {
