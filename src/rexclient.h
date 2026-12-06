@@ -39,6 +39,12 @@ public:
     // also takes. Kept for callers written before openData().
     QString socketPath() const { return m_endpoint.toString(); }
 
+    // Whether the last welcome continued the client from before a dropped
+    // connection, so its attachments, owned blocks, and streams survived.
+    bool resumed() const { return m_resumed; }
+    // Welcomed, and not closed since.
+    bool live() const { return m_live; }
+
 signals:
     void ready();
     // The event inside each event message: {"type": ..., "payload": {...}}.
@@ -48,12 +54,16 @@ signals:
 private:
     void onText(const QByteArray &utf8);
     void tryNext();
+    static QJsonObject lostError();
 
     WsClient m_ws;
     QList<Endpoint> m_candidates;
     QStringList m_failures;
     Endpoint m_endpoint;
     bool m_opened = false;
+    bool m_live = false;
+    bool m_resumed = false;
+    QString m_token;         // the newest reconnect token; never logged
     // Counts open() calls, so a retry queued for an older one is dropped.
     quint64 m_generation = 0;
     QHash<QString, Callback> m_pending;

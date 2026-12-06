@@ -141,27 +141,57 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
     connect(host->retry, &QTimer::timeout, this, [host] { host->rex->open(host->endpoint); });
 
     connect(host->rex, &RexClient::serverEvent, this, [this, host](const QJsonObject &event) { onEvent(host, event); });
-    connect(host->rex, &RexClient::closed, this, [this, host](const QString &reason) {
+    // Forgets what the connection had: its sessions and, for the session on
+    // screen, its panes and streams, coming back to it once reconnected.
+    auto forget = [this, host] {
         host->sessions.clear();
+        rebuildSessions();
+        if (host != m_host)
+            return;
+        closeAllPanes();
+        if (!m_sessionId.isEmpty())
+            m_wanted = m_sessionId;
+        m_sessionId.clear();
+        m_view = {};
+        m_revision = -1;
+        emit currentSessionChanged();
+        emit viewChanged();
+    };
+    connect(host->rex, &RexClient::closed, this, [this, host, forget](const QString &reason) {
+        // The server keeps a client whose connection dropped for a minute,
+        // with its sessions, panes, and streams, so keep showing them until
+        // the reconnect says whether it continued them.
         host->problem = reason;
         rebuildSessions();
-        if (host == m_host) {
-            // Every stream and attachment died with the connection; come
-            // back to the same session once the host is reachable again.
-            closeAllPanes();
-            if (!m_sessionId.isEmpty())
-                m_wanted = m_sessionId;
-            m_sessionId.clear();
-            m_view = {};
-            m_revision = -1;
-            emit currentSessionChanged();
-            emit viewChanged();
+        if (host == m_host)
             setStatus(tr("Disconnected from %1 (%2). Reconnecting…").arg(host->label, reason));
-        }
         host->retry->start();
+        // Past the server's hold there is nothing left to continue.
+        QTimer::singleShot(60000, host->retry, [host, forget, rex = host->rex] {
+            if (!rex->live())
+                forget();
+        });
     });
-    connect(host->rex, &RexClient::ready, this, [this, host] {
+    connect(host->rex, &RexClient::ready, this, [this, host, forget] {
         host->problem.clear();
+        if (!host->rex->resumed()) {
+            forget();
+        } else if (host == m_host && !m_sessionId.isEmpty()) {
+            // Still attached, but the events in between are lost: read the
+            // view again, and start over any stream that couldn't resume.
+            setStatus(QString());
+            const QString sessionId = m_sessionId;
+            m_rex->call("session.view", {{"session_id", sessionId}},
+                        [this, sessionId](const QJsonObject &view, const QJsonObject &error) {
+                if (sessionId != m_sessionId || !error.isEmpty())
+                    return;
+                m_revision = -1;
+                applyView(view.contains("view") ? view.value("view").toObject() : view);
+            });
+            for (const Pane &pane : std::as_const(m_panes))
+                if (pane.stream && pane.stream->hasEnded())
+                    pane.stream->start();
+        }
         // Session-wide events keep the session list current; block output
         // comes over data connections instead, so block events aren't needed.
         // "all" brings every session's block events too, such as title

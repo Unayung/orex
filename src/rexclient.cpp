@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QJsonDocument>
+#include <utility>
 #include <unistd.h>
 
 // The API revision this client was written against. The server translates
@@ -12,7 +13,7 @@ RexClient::RexClient(QObject *parent) : QObject(parent) {
     connect(&m_ws, &WsClient::opened, this, [this] {
         m_opened = true;
         m_candidates.clear();
-        const QJsonObject hello{
+        QJsonObject hello{
             {"type", "hello"},
             {"api_revision", kApiRevision},
             {"client", QJsonObject{{"kind", "app"},
@@ -20,11 +21,20 @@ RexClient::RexClient(QObject *parent) : QObject(parent) {
                                    {"name", "orex"},
                                    {"version", QCoreApplication::applicationVersion()}}},
         };
+        // Continues the client the last connection served, so the server
+        // kept its attachments and streams if it dropped less than 60 s ago.
+        if (!m_token.isEmpty())
+            hello.insert("reconnect_token", m_token);
         m_ws.sendText(QJsonDocument(hello).toJson(QJsonDocument::Compact));
     });
     connect(&m_ws, &WsClient::textMessage, this, &RexClient::onText);
     connect(&m_ws, &WsClient::closed, this, [this](int status, const QString &reason) {
         if (m_opened) {
+            m_live = false;
+            // Their responses are lost with the connection; tell each caller,
+            // so none waits for one forever.
+            for (const Callback &done : std::exchange(m_pending, {}))
+                done({}, lostError());
             emit closed(QStringLiteral("%1 %2").arg(status).arg(reason));
             return;
         }
@@ -72,7 +82,14 @@ void RexClient::openData(WsClient &ws, const QString &path, const QString &subpr
     ws.open(m_endpoint, path, subprotocol);
 }
 
+QJsonObject RexClient::lostError() { return {{"message", QStringLiteral("not connected")}}; }
+
 void RexClient::call(const QString &method, const QJsonObject &payload, Callback done) {
+    if (!m_live) {
+        if (done)
+            QMetaObject::invokeMethod(this, [done] { done({}, lostError()); }, Qt::QueuedConnection);
+        return;
+    }
     const QString id = QString::number(m_nextId++);
     if (done)
         m_pending.insert(id, std::move(done));
@@ -84,6 +101,10 @@ void RexClient::onText(const QByteArray &utf8) {
     const QJsonObject message = QJsonDocument::fromJson(utf8).object();
     const QString type = message.value("type").toString();
     if (type == "welcome") {
+        const QJsonObject client = message.value("client").toObject();
+        m_token = client.value("reconnect_token").toString();
+        m_resumed = client.value("resumed").toBool();
+        m_live = true;
         emit ready();
     } else if (type == "response") {
         const Callback done = m_pending.take(message.value("id").toString());

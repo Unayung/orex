@@ -33,6 +33,11 @@ When orex shows a pane, it becomes the pane's owner, so the pane takes the size 
 orex's window. The Mac app's view of that pane is resized until orex closes and gives
 it back.
 
+If the connection drops, such as when the network goes away or a laptop sleeps
+for a moment, orex keeps the panes on screen and picks up where it left off
+once it's back, without missing any output. After more than a minute, or when
+the server has restarted, it starts the session over.
+
 ## Keys
 
 Ctrl+Shift+P lists every action with its key, so you can search for one.
@@ -116,9 +121,8 @@ bin/install         # builds the package and installs it, so orex is in the laun
 
 ## Not yet
 
-Kitty images, rectangular selection, a scrollbar, resizing panes from the
-keyboard, and resuming a stream after a dropped connection (orex reconnects from
-scratch when a server restarts or a machine wakes up).
+Kitty images, rectangular selection, a scrollbar, and resizing panes from the
+keyboard.
 
 ## Agent icons
 

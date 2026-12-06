@@ -5,6 +5,7 @@
 // into the block over the control connection.
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <functional>
 #include <QJsonObject>
 #include <QObject>
@@ -46,6 +47,9 @@ public:
     void download(const QString &path, std::function<void(const QString &file, const QString &error)> done);
 
     QString blockId() const { return m_blockId; }
+    // Whether the stream ended for good, rather than dropped and resumed, so
+    // the pane shows nothing new until start() runs again.
+    bool hasEnded() const { return m_ended; }
 
     // How this client claims the pty's size: "take" or "request".
     static QString ownershipMode();
@@ -58,6 +62,12 @@ signals:
 
 private:
     void onBinary(const QByteArray &bytes);
+    void onWelcome(const QByteArray &welcome);
+    // After a drop: sends a RESUME on a new connection, again every so often
+    // while the server still holds the stream, then starts over.
+    void resume();
+    void sendResume();
+    void end(const QString &reason);
     void handleLive();
     void handleRexMessage(const QByteArray &json);
     void sendInput(const QByteArray &bytes);
@@ -71,7 +81,16 @@ private:
     QPointer<TerminalItem> m_terminal;
     WsClient m_data;
 
-    enum class Phase { Handshake, Snapshot, Live } m_phase = Phase::Handshake;
+    enum class Phase { Snapshot, Live } m_phase = Phase::Snapshot;
+    bool m_handshaking = true;  // waiting for a WELCOME
+    QByteArray m_handshake;     // the HELLO or RESUME to send once connected
+    QByteArray m_token;         // the latest WELCOME's reconnect token; never logged
+    quint64 m_received = 0;     // stream bytes used, across every connection
+    int m_holdMs = 0;           // how long the server keeps a dropped stream
+    QElapsedTimer m_dropped;
+    QTimer m_resumeTimer;
+    bool m_stopped = false;
+    bool m_ended = false;
     // ESC _ rex1;<nonce>; which starts every message Rex puts in the stream.
     QByteArray m_marker;
     QByteArray m_buffer;

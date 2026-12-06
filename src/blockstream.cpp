@@ -19,9 +19,19 @@ BlockStream::BlockStream(RexClient *rex, const QString &sessionId, const QString
                          TerminalItem *terminal, QObject *parent)
     : QObject(parent), m_rex(rex), m_sessionId(sessionId), m_blockId(blockId), m_terminal(terminal) {
     connect(&m_data, &WsClient::binaryMessage, this, &BlockStream::onBinary);
+    connect(&m_data, &WsClient::opened, this, [this] { m_data.sendBinary(m_handshake); });
     connect(&m_data, &WsClient::closed, this, [this](int status, const QString &reason) {
-        emit ended(QStringLiteral("%1 %2").arg(status).arg(reason));
+        if (m_stopped)
+            return;
+        // Without a close frame (a laptop asleep, a network gone) or after
+        // missed pings, the server holds the stream for a resume.
+        const bool dropped = status == 1006 || reason == QLatin1String("keepalive timeout");
+        if (dropped && !m_token.isEmpty())
+            return resume();
+        end(QStringLiteral("%1 %2").arg(status).arg(reason));
     });
+    m_resumeTimer.setSingleShot(true);
+    connect(&m_resumeTimer, &QTimer::timeout, this, &BlockStream::sendResume);
     connect(terminal, &TerminalItem::input, this, &BlockStream::sendInput);
     connect(terminal, &TerminalItem::gridSizeChanged, this, &BlockStream::requestSize);
     m_resizeTimer.setSingleShot(true);
@@ -37,21 +47,24 @@ QString BlockStream::ownershipMode() {
 }
 
 void BlockStream::start() {
+    m_stopped = m_ended = false;
+    m_handshaking = true;
+    m_phase = Phase::Snapshot;
+    m_buffer.clear();
+    m_token.clear();
+    m_received = 0;
+    m_dropped.invalidate();
+    m_resumeTimer.stop();
     const QJsonObject args{{"session_id", m_sessionId},
                            {"block_id", m_blockId},
                            {"data_ref_id", "terminal"},
                            {"subprotocol", "rex.data.terminal.v1"}};
     m_rex->call("data.connect", args, [this](const QJsonObject &payload, const QJsonObject &error) {
-        if (!error.isEmpty()) {
-            emit ended(error.value("message").toString());
-            return;
-        }
-        const QByteArray ticket = QByteArray::fromBase64(
+        if (!error.isEmpty())
+            return end(error.value("message").toString());
+        m_handshake = QByteArray(1, '\x01') + QByteArray::fromBase64(
             payload.value("ticket").toString().toLatin1(),
             QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
-        connect(&m_data, &WsClient::opened, this, [this, ticket] {
-            m_data.sendBinary(QByteArray(1, '\x01') + ticket);
-        });
         m_rex->openData(m_data, "/api/data", "rex.data.terminal.v1");
     });
 
@@ -83,23 +96,71 @@ void BlockStream::setTheme(const QJsonObject &theme) {
 
 void BlockStream::stop() {
     // Giving the block back lets the Mac app size it again.
+    m_stopped = true;
+    m_resumeTimer.stop();
     m_rex->call("session.disown_block", {{"session_id", m_sessionId}, {"block_ids", QJsonArray{m_blockId}}});
     m_data.close();
 }
 
-void BlockStream::onBinary(const QByteArray &bytes) {
-    if (m_phase == Phase::Handshake) {
-        if (bytes.size() == 32 && uchar(bytes[0]) == 0x81) {
-            const quint64 nonce = qFromLittleEndian<quint64>(bytes.constData() + 24);
-            m_marker = "\x1b_rex1;" + QByteArray::number(nonce) + ";";
-            m_phase = Phase::Snapshot;
-        } else {
-            emit ended(QStringLiteral("data handshake rejected, reason 0x%1")
-                           .arg(bytes.size() > 1 ? uchar(bytes[1]) : 0, 2, 16, QChar('0')));
-        }
+void BlockStream::end(const QString &reason) {
+    if (m_ended)
+        return;
+    m_ended = true;
+    m_resumeTimer.stop();
+    emit ended(reason);
+}
+
+void BlockStream::resume() {
+    if (!m_dropped.isValid())
+        m_dropped.start();
+    if (m_dropped.elapsed() >= m_holdMs) {
+        // The server has let the stream go: start over from a snapshot.
+        qInfo("orex: %s: stream not resumed in time, starting over", qPrintable(m_blockId));
+        return start();
+    }
+    // Quickly at first, then every two seconds: a machine that just woke up
+    // takes a moment to get its network back.
+    m_resumeTimer.start(m_dropped.elapsed() < 1000 ? 100 : 2000);
+}
+
+void BlockStream::sendResume() {
+    QByteArray count(8, Qt::Uninitialized);
+    qToLittleEndian<quint64>(m_received, count.data());
+    m_handshake = QByteArray(1, '\x02') + m_token + count;
+    m_handshaking = true;
+    m_rex->openData(m_data, "/api/data", "rex.data.terminal.v1");
+}
+
+void BlockStream::onWelcome(const QByteArray &welcome) {
+    const bool resumed = m_dropped.isValid();
+    m_token = welcome.mid(1, 16);
+    m_holdMs = int(qFromLittleEndian<quint32>(welcome.constData() + 20));
+    m_dropped.invalidate();
+    m_handshaking = false;
+    if (resumed) {
+        // Same stream, same nonce: carry on from where the bytes stopped.
+        qInfo("orex: %s: stream resumed at byte %llu", qPrintable(m_blockId), (unsigned long long)m_received);
         return;
     }
+    const quint64 nonce = qFromLittleEndian<quint64>(welcome.constData() + 24);
+    m_marker = "\x1b_rex1;" + QByteArray::number(nonce) + ";";
+}
 
+void BlockStream::onBinary(const QByteArray &bytes) {
+    if (m_handshaking) {
+        if (bytes.size() == 32 && uchar(bytes[0]) == 0x81)
+            return onWelcome(bytes);
+        const int reason = bytes.size() > 1 ? uchar(bytes[1]) : 0;
+        if (m_dropped.isValid()) {
+            // A refused RESUME: the stream is gone, or the count was off.
+            qInfo("orex: %s: resume refused (0x%02x), starting over", qPrintable(m_blockId), reason);
+            m_data.close();   // so the server closing it doesn't end the new stream
+            return start();
+        }
+        return end(QStringLiteral("data handshake rejected, reason 0x%1").arg(reason, 2, 16, QChar('0')));
+    }
+
+    m_received += bytes.size();
     m_buffer += bytes;
     if (m_phase == Phase::Snapshot) {
         // Rex sends a resize message right after the snapshot, so the first
@@ -108,7 +169,7 @@ void BlockStream::onBinary(const QByteArray &bytes) {
         if (end < 0)
             return;
         if (m_terminal && !m_terminal->restoreSnapshot(m_buffer.left(end)))
-            emit ended(QStringLiteral("could not read the terminal snapshot"));
+            this->end(QStringLiteral("could not read the terminal snapshot"));
         m_buffer.remove(0, end);
         m_phase = Phase::Live;
     }
