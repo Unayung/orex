@@ -102,6 +102,8 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     m_desktopNotifications = QSettings().value("desktopNotifications", true).toBool();
     m_copyOnSelect = QSettings().value("copyOnSelect", true).toBool();
     m_preferGenerated = QSettings().value("preferGeneratedTitles", true).toBool();
+    m_activityBySession = QSettings().value("activity/bySession", false).toBool();
+    m_activityIdle = QSettings().value("activity/idle", false).toBool();
     for (const QString &key : QSettings().value("collapsedSessions").toStringList())
         m_collapsed.insert(key);
     // Older orex kept "host key|session ID"; IDs alone are what irex-push shares.
@@ -412,6 +414,24 @@ void Workspace::setActivityOnly(bool on) {
     emit sessionsChanged();  // even when no row changed, the button must show it
 }
 
+void Workspace::setActivityBySession(bool on) {
+    if (on == m_activityBySession)
+        return;
+    m_activityBySession = on;
+    QSettings().setValue("activity/bySession", on);
+    rebuildSessions();
+    emit sessionsChanged();
+}
+
+void Workspace::setActivityIdle(bool on) {
+    if (on == m_activityIdle)
+        return;
+    m_activityIdle = on;
+    QSettings().setValue("activity/idle", on);
+    rebuildSessions();
+    emit sessionsChanged();
+}
+
 void Workspace::toggleCollapsed(const QString &hostKey, const QString &sessionId) {
     const QString key = hostKey + '/' + sessionId;
     if (!m_collapsed.remove(key))
@@ -429,37 +449,45 @@ void Workspace::rebuildSessions() {
     const QString filter = m_sidebarFilter.trimmed();
     QVariantList list;
     if (m_activityOnly) {
-        // Activity, as Rex groups it by priority: one row per pane whose
-        // program reports a status, under Blocked, Done, and Working, each
-        // naming its session. ponytail: idle programs stay out (Rex's
-        // "Include idle processes" setting), and there's no Group By Session.
+        // Activity, as Rex shows it: one row per pane whose program reports a
+        // status, grouped by priority (Blocked, Done, Working, then Idle if
+        // asked for), each row naming its session; or grouped by session,
+        // the most urgent first.
         const QString focused = focusedBlock();
-        const QList<QPair<QString, QString>> groups{{"blocked", tr("Blocked")}, {"done", tr("Done")}, {"working", tr("Working")}};
+        const QHash<QString, QString> names{{"blocked", tr("Blocked")}, {"done", tr("Done")},
+                                            {"working", tr("Working")}, {"idle", tr("Idle")}};
+        QStringList order = m_activityBySession ? QStringList() : QStringList{"blocked", "done", "working", "idle"};
         QHash<QString, QVariantList> rows;
+        QHash<QString, QString> labels = names;
         for (const QVariant &v : activity()) {
-            QVariantMap r = v.toMap();
-            QString status = r.value("status").toString();
-            if (status == "error")
-                status = "blocked";
-            if (status != "blocked" && status != "done" && status != "working")
+            const QVariantMap r = v.toMap();
+            const QString status = r.value("status").toString() == "error" ? QStringLiteral("blocked") : r.value("status").toString();
+            if (!names.contains(status) || (status == "idle" && !m_activityIdle))
                 continue;
             if (!filter.isEmpty() && !r.value("title").toString().contains(filter, Qt::CaseInsensitive)
                 && !r.value("shortcut").toString().contains(filter, Qt::CaseInsensitive))
                 continue;
-            rows[status].append(QVariantMap{{"kind", "pane"}, {"session_id", r.value("session_id")}, {"block_id", r.value("id")},
-                                            {"title", r.value("title")}, {"name", r.value("title")}, {"detail", ""},
-                                            {"where", r.value("shortcut")}, {"msg", m_programs.value(r.value("id").toString()).msg},
-                                            {"icons", QVariantList{r.value("icon")}},
-                                            {"status", r.value("status")}, {"rang", m_bells.contains(r.value("id").toString())},
-                                            {"focused", r.value("id").toString() == focused}});
+            const QString key = m_activityBySession ? "session/" + r.value("session_id").toString() : status;
+            if (m_activityBySession && !order.contains(key)) {
+                order.append(key);
+                labels.insert(key, r.value("shortcut").toString());
+            }
+            rows[key].append(QVariantMap{{"kind", "pane"}, {"session_id", r.value("session_id")}, {"block_id", r.value("id")},
+                                         {"title", r.value("title")}, {"name", r.value("title")}, {"detail", ""},
+                                         {"where", m_activityBySession ? QVariant("") : r.value("shortcut")},
+                                         {"msg", m_programs.value(r.value("id").toString()).msg},
+                                         {"icons", QVariantList{r.value("icon")}},
+                                         {"status", r.value("status")}, {"rang", m_bells.contains(r.value("id").toString())},
+                                         {"focused", r.value("id").toString() == focused}});
         }
-        for (const auto &[key, label] : groups) {
+        for (const QString &key : std::as_const(order)) {
             const QVariantList &panes = rows.value(key);
             if (panes.isEmpty())
                 continue;
             const bool collapsed = m_collapsed.contains("activity/" + key) && filter.isEmpty();
-            list.append(QVariantMap{{"kind", "group"}, {"host", "activity"}, {"session_id", key}, {"label", label},
-                                    {"status", key}, {"collapsed", collapsed}, {"tabs", panes.size()}});
+            list.append(QVariantMap{{"kind", "group"}, {"host", "activity"}, {"session_id", key}, {"label", labels.value(key)},
+                                    {"status", panes.first().toMap().value("status")}, {"collapsed", collapsed},
+                                    {"tabs", panes.size()}});
             for (int i = 0; !collapsed && i < panes.size(); ++i) {
                 QVariantMap pane = panes.at(i).toMap();
                 pane.insert("first", i == 0);
@@ -558,7 +586,7 @@ void Workspace::rebuildSessions() {
 
 QVariantList Workspace::activity() const {
     // blocked needs you, done waits to be read, working can be left alone.
-    const auto rank = [](const QString &s) { return s == "blocked" ? 0 : s == "done" ? 1 : s == "working" ? 2 : 3; };
+    const auto rank = [](const QString &s) { return s == "blocked" || s == "error" ? 0 : s == "done" ? 1 : s == "working" ? 2 : 3; };
     QList<QVariantMap> rows;
     for (const Host *host : std::as_const(m_hosts))
         for (const QVariant &s : host->sessions) {
@@ -1653,7 +1681,10 @@ QVariantList Workspace::actions() const {
         {"pane.minimize_floating", QT_TR_NOOP("Minimize Floating Window"), "Ctrl+Alt+M"},
         {"pane.minimize_all_floating", QT_TR_NOOP("Minimize or Restore Floating Windows"), "Ctrl+Alt+Shift+Return"},
         {"sidebar.toggle", QT_TR_NOOP("Show or Hide Sessions"), "Ctrl+Shift+B"},
-        {"sidebar.activity", QT_TR_NOOP("Show Activity Only: Turn On or Off"), "Ctrl+Shift+."},
+        {"sidebar.activity", QT_TR_NOOP("Toggle Activity"), "Ctrl+Shift+."},
+        {"sidebar.activity.by_priority", QT_TR_NOOP("Show Activity by Priority"), ""},
+        {"sidebar.activity.by_session", QT_TR_NOOP("Show Activity by Session"), ""},
+        {"sidebar.activity.idle", QT_TR_NOOP("Include Idle Processes in Activity: Turn On or Off"), ""},
         {"sidebar.filter", QT_TR_NOOP("Filter Tabs…"), "Ctrl+Alt+F"},
         {"focus.follows_mouse", QT_TR_NOOP("Focus Follows Mouse: Turn On or Off"), ""},
         {"session.mute", QT_TR_NOOP("Mute or Unmute Session Notifications"), ""},

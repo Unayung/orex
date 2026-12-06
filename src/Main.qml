@@ -58,6 +58,12 @@ ApplicationWindow {
         else if (id === "help") help.open()
         else if (id === "sidebar.toggle") sidebar.open = !sidebar.open
         else if (id === "sidebar.activity") { sidebar.open = true; backend.activityOnly = !backend.activityOnly }
+        else if (id === "sidebar.activity.by_priority" || id === "sidebar.activity.by_session") {
+            sidebar.open = true
+            backend.activityOnly = true
+            backend.activityBySession = id === "sidebar.activity.by_session"
+        }
+        else if (id === "sidebar.activity.idle") backend.activityIdle = !backend.activityIdle
         else if (id === "sidebar.filter") { sidebar.open = true; filterField.forceActiveFocus() }
         else if (id === "host.add") addHost.begin()
         else if (id === "settings") settingsPanel.open()
@@ -231,7 +237,10 @@ ApplicationWindow {
                     readonly property color statusColor: status === "blocked" || status === "error" ? theme.red
                                                        : status === "done" ? theme.green : Material.accent
                     width: ListView.view.width
-                    height: isHost ? (index === 0 ? 40 : 52) : isSession ? 32 : isPane ? 48 : isTab ? 38 : 30
+                    readonly property bool hasWhere: (modelData.where ?? "").length > 0
+                    readonly property bool hasMsg: (modelData.msg ?? "").length > 0
+                    height: isHost ? (index === 0 ? 40 : 52) : isSession ? 32
+                          : isPane ? 22 + 17 + (hasWhere ? 15 : 0) + (hasMsg ? 24 : 0) : isTab ? 38 : 30
 
                     HoverHandler { id: hover }
 
@@ -402,23 +411,63 @@ ApplicationWindow {
                             font.pixelSize: 13
                             font.weight: row.modelData.focused ? Font.DemiBold : Font.Normal
                             color: theme.foreground
+                            visible: !row.isPane
                             text: (row.modelData.rang ? "🔔 " : "") + window.titleMarkup(row.modelData.name ?? row.modelData.title, row.modelData.detail)
-                            anchors.verticalCenterOffset: row.isPane ? -8 : 0
                         }
-                        // In Activity, the pane's session under its title.
-                        Label {
+                        // In Activity: the pane's title, its session (when grouped
+                        // by priority), and the program's message in a capsule
+                        // that scrolls when it's too long, as Rex's rows show them.
+                        Column {
                             visible: row.isPane
                             anchors.left: stack.right
                             anchors.leftMargin: 10
                             anchors.right: parent.right
                             anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.verticalCenterOffset: 9
-                            elide: Text.ElideRight
-                            // Its status message too, as Rex's Activity rows show it.
-                            text: (row.modelData.where ?? "") + ((row.modelData.msg ?? "").length > 0 ? " · " + row.modelData.msg : "")
-                            font.pixelSize: 11
-                            opacity: 0.55
+                            spacing: 2
+                            Text {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                textFormat: Text.StyledText
+                                font.pixelSize: 13
+                                font.weight: row.modelData.focused ? Font.DemiBold : Font.Normal
+                                color: theme.foreground
+                                text: (row.modelData.rang ? "🔔 " : "") + window.esc(row.modelData.title ?? "")
+                            }
+                            Label {
+                                visible: row.hasWhere
+                                width: parent.width
+                                elide: Text.ElideRight
+                                text: row.modelData.where ?? ""
+                                font.pixelSize: 11
+                                opacity: 0.55
+                            }
+                            Rectangle {
+                                visible: row.hasMsg
+                                width: Math.min(parent.width, msgText.implicitWidth + 16)
+                                height: 20
+                                radius: 10
+                                clip: true
+                                color: Qt.rgba(row.statusColor.r, row.statusColor.g, row.statusColor.b, 0.14)
+                                Text {
+                                    id: msgText
+                                    readonly property real overflow: Math.max(0, implicitWidth + 16 - parent.width)
+                                    x: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: row.modelData.msg ?? ""
+                                    font.pixelSize: 11
+                                    color: theme.foreground
+                                    SequentialAnimation on x {
+                                        running: msgText.overflow > 0 && row.hasMsg
+                                        loops: Animation.Infinite
+                                        PauseAnimation { duration: 1500 }
+                                        NumberAnimation { from: 8; to: 8 - msgText.overflow; duration: msgText.overflow * 30 }
+                                        PauseAnimation { duration: 1500 }
+                                        NumberAnimation { to: 8; duration: 300 }
+                                        onRunningChanged: if (!running) msgText.x = 8
+                                    }
+                                }
+                            }
                         }
                         IconButton {
                             id: tabMore
@@ -539,6 +588,37 @@ ApplicationWindow {
                                 text: qsTr("Filter tabs")
                                 font.pixelSize: 12
                                 opacity: 0.45
+                            }
+                        }
+                    }
+                    // With Activity on: how it groups, and whether idle programs show.
+                    IconButton {
+                        id: activityMenuButton
+                        visible: backend.activityOnly
+                        glyph: "chevron-down"
+                        tip: qsTr("Activity options")
+                        onClicked: activityMenu.popup(activityMenuButton, 0, -activityMenu.implicitHeight)
+                        Menu {
+                            id: activityMenu
+                            MenuItem {
+                                text: qsTr("Group by Priority")
+                                checkable: true
+                                checked: !backend.activityBySession
+                                // Clicking toggles checked itself; the binding is the truth.
+                                onTriggered: { backend.activityBySession = false; checked = Qt.binding(() => !backend.activityBySession) }
+                            }
+                            MenuItem {
+                                text: qsTr("Group by Session")
+                                checkable: true
+                                checked: backend.activityBySession
+                                onTriggered: { backend.activityBySession = true; checked = Qt.binding(() => backend.activityBySession) }
+                            }
+                            MenuSeparator {}
+                            MenuItem {
+                                text: qsTr("Idle Processes")
+                                checkable: true
+                                checked: backend.activityIdle
+                                onTriggered: { backend.activityIdle = checked; checked = Qt.binding(() => backend.activityIdle) }
                             }
                         }
                     }
@@ -1740,6 +1820,20 @@ ApplicationWindow {
                             text: qsTr("Prefer generated titles")
                             note: qsTr("Show the running program and its directory instead of titles that shells set.")
                             Switch { checked: backend.preferGeneratedTitles; onToggled: backend.preferGeneratedTitles = checked }
+                        }
+                    }
+
+                    Group {
+                        title: qsTr("Activity")
+                        SettingRow {
+                            text: qsTr("Group by session")
+                            note: qsTr("Off, Activity groups programs by priority: blocked, done, working.")
+                            Switch { checked: backend.activityBySession; onToggled: backend.activityBySession = checked }
+                        }
+                        SettingRow {
+                            text: qsTr("Include idle processes")
+                            note: qsTr("Keep programs that report they're idle in Activity.")
+                            Switch { checked: backend.activityIdle; onToggled: backend.activityIdle = checked }
                         }
                     }
 

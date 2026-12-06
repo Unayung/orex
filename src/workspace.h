@@ -72,6 +72,9 @@ class Workspace : public QObject {
     // reports a status), as in Rex's sidebar.
     Q_PROPERTY(QString sidebarFilter READ sidebarFilter WRITE setSidebarFilter NOTIFY sessionsChanged)
     Q_PROPERTY(bool activityOnly READ activityOnly WRITE setActivityOnly NOTIFY sessionsChanged)
+    // Activity grouped by session instead of by priority, and with idle programs.
+    Q_PROPERTY(bool activityBySession READ activityBySession WRITE setActivityBySession NOTIFY sessionsChanged)
+    Q_PROPERTY(bool activityIdle READ activityIdle WRITE setActivityIdle NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList remoteHosts READ remoteHosts NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList mutedSessions READ mutedSessions NOTIFY sessionsChanged)
 
@@ -101,6 +104,10 @@ public:
     void setSidebarFilter(const QString &text);
     bool activityOnly() const { return m_activityOnly; }
     void setActivityOnly(bool on);
+    bool activityBySession() const { return m_activityBySession; }
+    void setActivityBySession(bool on);
+    bool activityIdle() const { return m_activityIdle; }
+    void setActivityIdle(bool on);
     bool copyOnSelect() const { return m_copyOnSelect; }
     void setCopyOnSelect(bool on);
     QVariantList remoteHosts() const;
@@ -244,6 +251,8 @@ private:
     bool m_preferGenerated = true;
     QString m_sidebarFilter;
     bool m_activityOnly = false;
+    bool m_activityBySession = false;
+    bool m_activityIdle = false;
     QSet<QString> m_collapsed;  // "host/session" keys
     QString programName(const QString &blockId) const;
     QString shortDir(const Host *host, const QString &blockId) const;
