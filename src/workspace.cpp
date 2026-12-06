@@ -296,12 +296,12 @@ void Workspace::setSessions(Host *host, const QJsonArray &sessions) {
 // Names people know programs by, for the titles Rex generates.
 QString Workspace::programName(const QString &blockId) const {
     const Program program = m_programs.value(blockId);
-    if (!program.app.isEmpty())
-        return program.app;  // what the program calls itself (OSC 7501)
     static const QHash<QString, QString> names{
-        {"claude", "Claude Code"}, {"codex", "Codex"}, {"hermes", "Hermes"}, {"gemini", "Gemini"},
+        {"claude", "Claude Code"}, {"claude-code", "Claude Code"}, {"codex", "Codex"}, {"hermes", "Hermes"}, {"gemini", "Gemini"},
         {"opencode", "OpenCode"}, {"copilot", "Copilot"}, {"kimi", "Kimi"}, {"nvim", "Neovim"},
         {"vim", "Vim"}, {"lazygit", "Lazygit"}, {"k9s", "K9s"}, {"docker", "Docker"}, {"ssh", "SSH"}};
+    if (!program.app.isEmpty())
+        return names.value(program.app, program.app);  // the app ID it reports (OSC 7501)
     const QString agent = m_agents.value(blockId);
     if (!agent.isEmpty())
         return names.value(agent, agent);
