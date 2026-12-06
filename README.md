@@ -52,6 +52,8 @@ Ctrl+Shift+P lists every action with its key, so you can search for one.
 | Ctrl+Shift+Z | Reopen the pane, tab, or session you just closed |
 | Ctrl+Alt+F | Filter the tabs in the session list |
 | Ctrl+Shift+. | Show only tabs with activity, or every tab |
+
+Every shortcut can be changed in Settings › Keyboard shortcuts: click one and press the new keys.
 | Ctrl+Shift+B | Show or hide the session list |
 | Ctrl+Shift+C | Copy the selection |
 | Ctrl+Shift+V, Shift+Insert | Paste the clipboard |

@@ -37,6 +37,11 @@ ApplicationWindow {
     Material.foreground: theme.foreground
     Material.roundedScale: theme.radius
 
+    // The action whose new keys Settings is waiting for, if any.
+    property string recordingShortcut: ""
+    // What the last new shortcut took from another action, shown in Settings.
+    property string shortcutNotice: ""
+
     function esc(t) { return (t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     // A title the way Rex shows one: the program, then its directory dimmed.
     function titleMarkup(name, detail, raw) {
@@ -70,6 +75,7 @@ ApplicationWindow {
             required property var modelData
             sequences: [modelData.shortcut]
             context: Qt.ApplicationShortcut
+            enabled: window.recordingShortcut.length === 0  // Settings is listening for new keys
             onActivated: window.run(modelData.id)
         }
     }
@@ -1769,7 +1775,6 @@ ApplicationWindow {
 
                     Group {
                         title: qsTr("Muted sessions and panes")
-                        Layout.bottomMargin: 20
                         Repeater {
                             model: backend.mutedSessions
                             delegate: SettingRow {
@@ -1783,6 +1788,89 @@ ApplicationWindow {
                             visible: backend.mutedSessions.length === 0
                             text: qsTr("Nothing muted")
                             note: qsTr("Mute a session with the bell next to it in the list, or a pane from its right-click menu.")
+                        }
+                    }
+
+                    Group {
+                        title: qsTr("Keyboard shortcuts")
+                        Layout.bottomMargin: 20
+                        SettingRow {
+                            text: qsTr("Click a shortcut, then press the new keys")
+                            note: window.shortcutNotice.length > 0 ? window.shortcutNotice
+                                  : qsTr("Esc cancels, Backspace removes the shortcut.")
+                            SmallButton {
+                                text: qsTr("Reset all")
+                                onClicked: { backend.resetShortcuts(); window.shortcutNotice = "" }
+                            }
+                        }
+                        Repeater {
+                            model: backend.actions.filter(a => a.id !== "palette" || a.shortcut.length > 0)
+                            SettingRow {
+                                id: keyRow
+                                required property var modelData
+                                readonly property bool recording: window.recordingShortcut === modelData.id
+                                function stop() { window.recordingShortcut = "" }
+                                function record(keys) {
+                                    // setShortcut rebuilds this list, this row included, so
+                                    // take what's needed from it before calling.
+                                    const w = window, title = modelData.title
+                                    w.recordingShortcut = ""
+                                    const displaced = backend.setShortcut(modelData.id, keys)
+                                    w.shortcutNotice = displaced.length > 0
+                                        ? qsTr("%1 now runs %2; %3 has no shortcut.").arg(keys).arg(title).arg(displaced) : ""
+                                }
+                                text: modelData.title
+                                note: modelData.shortcut !== modelData["default"]
+                                      ? (modelData["default"].length > 0 ? qsTr("Default: %1").arg(modelData["default"]) : qsTr("Default: none"))
+                                      : ""
+                                // The keys, as a chip; click to record new ones.
+                                Rectangle {
+                                    id: chip
+                                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                    implicitWidth: Math.max(72, chipText.implicitWidth + 20)
+                                    implicitHeight: 28
+                                    radius: 6
+                                    color: keyRow.recording ? Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.2)
+                                         : chipHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.1)
+                                         : Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06)
+                                    border.color: keyRow.recording ? Material.accent : "transparent"
+                                    Label {
+                                        id: chipText
+                                        anchors.centerIn: parent
+                                        text: keyRow.recording ? qsTr("Press keys…")
+                                              : keyRow.modelData.shortcut.length > 0 ? keyRow.modelData.shortcut : qsTr("None")
+                                        font.family: keyRow.recording ? "" : "monospace"
+                                        font.pixelSize: 12
+                                        opacity: keyRow.modelData.shortcut.length > 0 || keyRow.recording ? 1 : 0.45
+                                    }
+                                    HoverHandler { id: chipHover; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler {
+                                        onTapped: {
+                                            window.recordingShortcut = keyRow.modelData.id
+                                            keyCatcher.forceActiveFocus()
+                                        }
+                                    }
+                                    Item {
+                                        id: keyCatcher
+                                        focus: keyRow.recording
+                                        onActiveFocusChanged: if (!activeFocus && keyRow.recording) keyRow.stop()
+                                        Keys.onPressed: event => {
+                                            event.accepted = true
+                                            if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier) {
+                                                keyRow.stop()
+                                                return
+                                            }
+                                            let keys = ""
+                                            if (!((event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) && event.modifiers === Qt.NoModifier)) {
+                                                keys = backend.keySequence(event.key, event.modifiers)
+                                                if (keys.length === 0)
+                                                    return  // only a modifier so far
+                                            }
+                                            keyRow.record(keys)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

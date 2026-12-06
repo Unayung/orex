@@ -163,6 +163,16 @@ int main(int argc, char *argv[]) {
             qInfo() << "typed" << keys;
         });
     }
+    // OREX_WHEEL "ms:x,y,dy" turns the wheel at x,y (negative dy scrolls down).
+    if (!qEnvironmentVariable("OREX_WHEEL").isEmpty()) {
+        const QString v = qEnvironmentVariable("OREX_WHEEL");
+        const QStringList a = v.section(':', 1).split(',');
+        QTimer::singleShot(v.section(':', 0, 0).toInt(), [window, a] {
+            const QPointF p(a[0].toDouble(), a[1].toDouble());
+            QWheelEvent e(p, window->mapToGlobal(p), {}, QPoint(0, a[2].toInt()), Qt::NoButton, {}, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(window, &e);
+        });
+    }
     // Extra screenshots at "ms,ms,…", to catch the middle of an animation.
     for (const QString &at : qEnvironmentVariable("OREX_GRABS").split(',', Qt::SkipEmptyParts))
         QTimer::singleShot(at.toInt(), [=] { window->grabWindow().save(QStringLiteral("%1-at%2.png").arg(prefix, at)); });

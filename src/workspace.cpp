@@ -10,6 +10,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeySequence>
 #include <QNetworkReply>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -721,7 +722,14 @@ void Workspace::selectSession(QString sessionId) {
     m_view = {};
     m_revision = -1;
     emit currentSessionChanged();
-    emit viewChanged();
+    // The list already holds this session's view: draw it now instead of
+    // waiting a round trip for attach, which matters on a remote host. The
+    // attach reply replaces it only if the session changed meanwhile.
+    const QJsonObject cached = host->views.value(sessionId);
+    if (cached.isEmpty())
+        emit viewChanged();
+    else
+        applyView(cached);
     m_rex->call("session.attach", {{"session_id", sessionId}},
                 [this, sessionId](const QJsonObject &view, const QJsonObject &error) {
         if (sessionId != m_sessionId)
@@ -1614,10 +1622,52 @@ QVariantList Workspace::actions() const {
         {"font.reset", QT_TR_NOOP("Default Text Size"), "Ctrl+0"},
         {"help", QT_TR_NOOP("Keyboard Shortcuts"), "Ctrl+Shift+/"},
     };
+    // A shortcut you set in Settings replaces the default; an empty one unbinds it.
+    QSettings settings;
     QVariantList out;
-    for (const A &a : list)
-        out.append(QVariantMap{{"id", a.id}, {"title", tr(a.title)}, {"shortcut", a.shortcut}});
+    for (const A &a : list) {
+        const QString key = QStringLiteral("shortcuts/") + a.id;
+        const QString shortcut = settings.contains(key) ? settings.value(key).toString() : QString(a.shortcut);
+        out.append(QVariantMap{{"id", a.id}, {"title", tr(a.title)}, {"shortcut", shortcut},
+                               {"default", a.shortcut}});
+    }
     return out;
+}
+
+QString Workspace::setShortcut(const QString &id, const QString &shortcut) {
+    // Keys belong to one action: whichever had them gives them up.
+    QSettings settings;
+    QString displaced;
+    for (const QVariant &v : actions()) {
+        const QVariantMap a = v.toMap();
+        const QString other = a.value("id").toString();
+        if (!shortcut.isEmpty() && other != id && a.value("shortcut").toString() == shortcut) {
+            settings.setValue(QStringLiteral("shortcuts/") + other, QString());
+            displaced = a.value("title").toString();
+        }
+        if (other == id) {
+            if (shortcut == a.value("default").toString())
+                settings.remove(QStringLiteral("shortcuts/") + id);
+            else
+                settings.setValue(QStringLiteral("shortcuts/") + id, shortcut);
+        }
+    }
+    emit shortcutsChanged();
+    return displaced;
+}
+
+void Workspace::resetShortcuts() {
+    QSettings().remove(QStringLiteral("shortcuts"));
+    emit shortcutsChanged();
+}
+
+QString Workspace::keySequence(int key, int modifiers) const {
+    // A modifier alone isn't a shortcut yet.
+    if (key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta ||
+        key == Qt::Key_unknown || key == 0)
+        return {};
+    return QKeySequence(QKeyCombination(Qt::KeyboardModifiers(modifiers), Qt::Key(key)))
+        .toString(QKeySequence::PortableText);
 }
 
 Workspace::Host *Workspace::hostByKey(const QString &key) const {

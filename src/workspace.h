@@ -54,7 +54,7 @@ class Workspace : public QObject {
     // blocks that name the split for session.resize_pane.
     Q_PROPERTY(QVariantList dividers READ dividers NOTIFY paneSlotsChanged)
     // Every action orex offers: id, title, shortcut. The palette lists them.
-    Q_PROPERTY(QVariantList actions READ actions CONSTANT)
+    Q_PROPERTY(QVariantList actions READ actions NOTIFY shortcutsChanged)
     // Whether pointing at a pane focuses it, without a click. Remembered.
     Q_PROPERTY(bool focusFollowsMouse READ focusFollowsMouse WRITE setFocusFollowsMouse NOTIFY focusFollowsMouseChanged)
     // The terminals' font size in points, for every pane. Remembered.
@@ -141,6 +141,12 @@ public:
     Q_INVOKABLE void closeTab(const QString &sessionId, const QString &windowId);
     Q_INVOKABLE void closeSession(const QString &sessionId);
     Q_INVOKABLE void undoClose();
+    // Binds an action to keys (portable text, such as "Ctrl+Shift+T"; empty
+    // unbinds it). Returns the title of an action that had those keys, now unbound.
+    Q_INVOKABLE QString setShortcut(const QString &id, const QString &shortcut);
+    Q_INVOKABLE void resetShortcuts();
+    // A key press as shortcut text, or empty for a modifier pressed alone.
+    Q_INVOKABLE QString keySequence(int key, int modifiers) const;
     // Folds or unfolds a session's tabs in the list; orex remembers it.
     Q_INVOKABLE void toggleCollapsed(const QString &hostKey, const QString &sessionId);
     // Gives every pane back to Rex, so other clients size them again.
@@ -198,6 +204,7 @@ signals:
     void pathPreviewHidden();
     // Something was closed that undoClose() can bring back for kUndoSecs.
     void closedForUndo(const QString &message);
+    void shortcutsChanged();
 
 private:
     struct Host {
