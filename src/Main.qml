@@ -9,7 +9,12 @@ ApplicationWindow {
     width: 1280
     height: 800
     visible: true
-    title: "orex"
+    // Where you are, for the window list: session, then tab.
+    title: {
+        const session = backend.sessions.find(r => r.kind === "session" && r.session_id === backend.currentSession)?.label ?? ""
+        const tab = backend.windows.find(w => w.window_id === backend.activeWindow)?.label ?? ""
+        return [tab, session, "orex"].filter(x => x.length > 0).join(" · ")
+    }
     color: theme.background
     Material.theme: Material.Dark
     Material.accent: theme.accent
@@ -27,6 +32,7 @@ ApplicationWindow {
         else if (id === "sidebar.toggle") sidebar.open = !sidebar.open
         else if (id === "host.add") addHost.begin()
         else if (id === "settings") settingsPanel.open()
+        else if (id === "undo.close") { undoToast.shown = false; backend.undoClose() }
         else if (id === "tab.rename") rename.ask(id, qsTr("Rename Tab"), backend.windows.find(w => w.window_id === backend.activeWindow)?.label ?? "")
         else if (id === "session.rename") rename.ask(id, qsTr("Rename Session"), backend.sessions.find(s => s.session_id === backend.currentSession)?.label ?? "")
         else backend.perform(id)
@@ -229,7 +235,7 @@ ApplicationWindow {
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
                             x: 14
-                            width: parent.width - 20
+                            width: parent.width - 48
                             elide: Text.ElideRight
                             text: parent.parent.section
                             font.pixelSize: 13
@@ -238,6 +244,22 @@ ApplicationWindow {
                             font.letterSpacing: 1.2
                             color: theme.foreground
                             opacity: 0.85
+                        }
+                        // A new session on this machine.
+                        ToolButton {
+                            readonly property string hostKey: backend.sessions.find(r => r.host_label === parent.parent.section)?.host ?? ""
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            text: "+"
+                            font.pixelSize: 17
+                            opacity: hovered ? 1 : 0.6
+                            ToolTip.text: qsTr("New session on %1").arg(parent.parent.section) + "  (Ctrl+Shift+N)"
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            onClicked: backend.newSession(hostKey)
                         }
                     }
                 }
@@ -256,10 +278,10 @@ ApplicationWindow {
                     readonly property real indent: 14 + (depth - 1) * 16
                     readonly property bool current: modelData.session_id === backend.currentSession
                                                     && modelData.host === backend.currentHost
-                    readonly property bool hasSubtitle: isSession && (modelData.subtitle ?? "").length > 0
+                    readonly property bool hasSubtitle: (isSession || isTab) && (modelData.subtitle ?? "").length > 0
                     readonly property bool inFront: (isTab || isPane) && current && (modelData.focused ?? false)
                     width: ListView.view.width
-                    height: isSession ? (hasSubtitle ? 46 : 34) : 26
+                    height: isSession ? (hasSubtitle ? 46 : 34) : (hasSubtitle ? 38 : 26)
                     // The selected session is tinted with the accent, which no
                     // machine heading uses, so the two never look alike.
                     readonly property color accentTint: Qt.tint(sidebar.color, Qt.rgba(Material.accent.r, Material.accent.g,
@@ -272,6 +294,16 @@ ApplicationWindow {
                         height: parent.height
                         color: Material.accent
                         visible: row.current && row.isSession
+                    }
+                    // The tab or pane in front, in the session on screen.
+                    Rectangle {
+                        x: row.indent - 7
+                        y: (row.isTab && row.hasSubtitle ? 13 : row.height / 2) - height / 2
+                        width: 3
+                        height: 12
+                        radius: 1.5
+                        color: Material.accent
+                        visible: row.inFront
                     }
 
                     // Guide lines for the levels this row sits under.
@@ -300,7 +332,7 @@ ApplicationWindow {
                         height: width
                         radius: width / 2
                         x: row.width - 34 - width / 2
-                        y: row.isSession ? 15 - height / 2 : (row.height - height) / 2
+                        y: row.hasSubtitle || row.isSession ? (row.isSession ? 15 : 13) - height / 2 : (row.height - height) / 2
                         color: status === "blocked" ? theme.red : status === "done" ? theme.green : Material.accent
                         border.width: status === "blocked" ? 2 : 0
                         border.color: Qt.lighter(theme.red, 1.5)
@@ -324,7 +356,7 @@ ApplicationWindow {
                         sourceSize: Qt.size(28, 28)
                         smooth: true
                         x: row.indent + (row.isPane ? 4 : 0)
-                        y: row.isSession ? 15 - height / 2 : (row.height - height) / 2
+                        y: row.hasSubtitle || row.isSession ? (row.isSession ? 15 : 13) - height / 2 : (row.height - height) / 2
                     }
 
                     Column {
@@ -335,7 +367,7 @@ ApplicationWindow {
                         Label {
                             width: parent.width
                             elide: Text.ElideRight
-                            text: (row.isTab ? "▸ " : "") + row.modelData.label
+                            text: row.modelData.label
                             color: theme.foreground
                             font.italic: row.placeholder
                             font.pixelSize: row.isSession ? 14 : 12
@@ -351,8 +383,8 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             text: row.modelData.subtitle ?? ""
                             color: theme.foreground
-                            font.pixelSize: 11
-                            opacity: 0.5
+                            font.pixelSize: row.isTab ? 10.5 : 11
+                            opacity: row.isTab ? 0.45 : 0.5
                         }
                     }
                     // Notifications for this session: a muted bell stays in
@@ -414,57 +446,120 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
 
-            TabBar {
-                id: tabs
+            // The session's tabs, then + for a new one. Always there while a
+            // session is open, so a new tab is a click away.
+            Rectangle {
                 Layout.fillWidth: true
-                visible: backend.windows.length > 1
-                // The server says which tab is active. A Binding survives the
-                // click that TabBar handles itself, so the server's answer
-                // still moves the highlight.
-                Binding on currentIndex {
-                    value: backend.windows.findIndex(w => w.window_id === backend.activeWindow)
-                    restoreMode: Binding.RestoreNone
-                }
-                Repeater {
-                    model: backend.windows
-                    TabButton {
-                        id: tab
-                        required property var modelData
-                        readonly property string status: modelData.status ?? ""
-                        text: modelData.label
-                        width: implicitWidth + (status.length > 0 ? 14 : 0)
-                        onClicked: backend.selectWindow(modelData.window_id)
-                        TapHandler {
-                            id: tabRightTap
-                            acceptedButtons: Qt.RightButton
-                            onTapped: {
-                                listMenu.sessionId = backend.currentSession
-                                listMenu.windowId = tab.modelData.window_id
-                                listMenu.label = tab.modelData.label ?? ""
-                                listMenu.popup(tab, tabRightTap.point.position.x, tabRightTap.point.position.y)
-                            }
+                implicitHeight: tabs.implicitHeight
+                visible: backend.currentSession.length > 0
+                color: Qt.darker(theme.background, 1.1)
+
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 0
+
+                    TabBar {
+                        id: tabs
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: contentWidth
+                        background: null
+                        // The server says which tab is active. A Binding survives the
+                        // click that TabBar handles itself, so the server's answer
+                        // still moves the highlight.
+                        Binding on currentIndex {
+                            value: backend.windows.findIndex(w => w.window_id === backend.activeWindow)
+                            restoreMode: Binding.RestoreNone
                         }
-                        // The tab's most urgent pane, so a tab you aren't on
-                        // can still say it needs you.
-                        Rectangle {
-                            visible: tab.status.length > 0 && tab.status !== "idle"
-                            width: tab.status === "blocked" ? 9 : 7
-                            height: width
-                            radius: width / 2
-                            anchors.right: parent.right
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: tab.status === "blocked" ? theme.red : tab.status === "done" ? theme.green : Material.accent
-                            border.width: tab.status === "blocked" ? 2 : 0
-                            border.color: Qt.lighter(theme.red, 1.5)
-                            SequentialAnimation on opacity {
-                                running: tab.status === "working"
-                                loops: Animation.Infinite
-                                NumberAnimation { to: 0.25; duration: 700; easing.type: Easing.InOutSine }
-                                NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+                        Repeater {
+                            model: backend.windows
+                            TabButton {
+                                id: tab
+                                required property var modelData
+                                readonly property string status: modelData.status ?? ""
+                                readonly property bool active: modelData.window_id === backend.activeWindow
+                                width: Math.min(240, implicitWidth)
+                                leftPadding: 14
+                                rightPadding: 6
+                                onClicked: backend.selectWindow(modelData.window_id)
+                                HoverHandler { id: tabHoverArea }
+                                contentItem: RowLayout {
+                                    spacing: 6
+                                    // The tab's most urgent pane, so a tab you aren't
+                                    // on can still say it needs you.
+                                    Rectangle {
+                                        visible: tab.status.length > 0 && tab.status !== "idle"
+                                        Layout.preferredWidth: tab.status === "blocked" ? 9 : 7
+                                        Layout.preferredHeight: Layout.preferredWidth
+                                        radius: width / 2
+                                        color: tab.status === "blocked" ? theme.red : tab.status === "done" ? theme.green : Material.accent
+                                        border.width: tab.status === "blocked" ? 2 : 0
+                                        border.color: Qt.lighter(theme.red, 1.5)
+                                        SequentialAnimation on opacity {
+                                            running: tab.status === "working"
+                                            loops: Animation.Infinite
+                                            NumberAnimation { to: 0.25; duration: 700; easing.type: Easing.InOutSine }
+                                            NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+                                        }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        Layout.maximumWidth: 180
+                                        text: tab.modelData.label
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 13
+                                        font.weight: tab.active ? Font.DemiBold : Font.Normal
+                                        color: tab.active ? Material.accent : theme.foreground
+                                        opacity: tab.active ? 1 : 0.7
+                                    }
+                                    // Close: shown on the tab in front and under the pointer.
+                                    ToolButton {
+                                        Layout.preferredWidth: 20
+                                        Layout.preferredHeight: 20
+                                        padding: 0
+                                        opacity: tab.active || tabHoverArea.hovered ? (hovered ? 1 : 0.55) : 0
+                                        enabled: opacity > 0
+                                        contentItem: Label {
+                                            text: "×"
+                                            font.pixelSize: 15
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            color: theme.foreground
+                                        }
+                                        ToolTip.text: qsTr("Close Tab")
+                                        ToolTip.visible: hovered
+                                        ToolTip.delay: 600
+                                        onClicked: backend.closeTab(backend.currentSession, tab.modelData.window_id)
+                                    }
+                                }
+                                TapHandler {
+                                    acceptedButtons: Qt.MiddleButton
+                                    onTapped: backend.closeTab(backend.currentSession, tab.modelData.window_id)
+                                }
+                                TapHandler {
+                                    id: tabRightTap
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: {
+                                        listMenu.sessionId = backend.currentSession
+                                        listMenu.windowId = tab.modelData.window_id
+                                        listMenu.label = tab.modelData.label ?? ""
+                                        listMenu.popup(tab, tabRightTap.point.position.x, tabRightTap.point.position.y)
+                                    }
+                                }
                             }
                         }
                     }
+                    ToolButton {
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        Layout.leftMargin: 2
+                        text: "+"
+                        font.pixelSize: 18
+                        ToolTip.text: qsTr("New Tab") + "  (Ctrl+Shift+T)"
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 400
+                        onClicked: backend.newTab(backend.currentSession)
+                    }
+                    Item { Layout.fillWidth: true }
                 }
             }
 
@@ -992,6 +1087,76 @@ ApplicationWindow {
                     }
                 }
 
+                // Nothing to show yet: say so, with the one thing to do about it.
+                Column {
+                    anchors.centerIn: parent
+                    z: 999
+                    spacing: 14
+                    readonly property bool noSession: backend.currentSession.length === 0
+                    visible: backend.status.length === 0 && (noSession || backend.windows.length === 0)
+                    Label {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: parent.noSession ? qsTr("No session open") : qsTr("This session has no tabs")
+                        font.pixelSize: 18
+                        opacity: 0.8
+                    }
+                    Label {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: parent.noSession ? qsTr("Pick one in the list, or start a new one.") : qsTr("Open a tab to get a shell.")
+                        opacity: 0.5
+                    }
+                    Button {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        highlighted: true
+                        text: parent.noSession ? qsTr("New Session") + "   Ctrl+Shift+N" : qsTr("New Tab") + "   Ctrl+Shift+T"
+                        onClicked: parent.noSession ? backend.newSession("") : backend.newTab(backend.currentSession)
+                    }
+                }
+
+                // After a close: what went, and a way to take it back.
+                Rectangle {
+                    id: undoToast
+                    property string message
+                    z: 1002
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: shown ? 48 : -height
+                    property bool shown: false
+                    visible: anchors.bottomMargin > -height
+                    width: undoRow.implicitWidth + 28
+                    height: 40
+                    radius: Math.min(8, theme.radius)
+                    color: Qt.lighter(theme.background, 1.6)
+                    border.color: theme.surface
+                    Behavior on anchors.bottomMargin { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    Timer { id: undoTimer; interval: 8000; onTriggered: undoToast.shown = false }
+                    Connections {
+                        target: backend
+                        function onClosedForUndo(message) {
+                            undoToast.message = message
+                            undoToast.shown = true
+                            undoTimer.restart()
+                        }
+                    }
+                    RowLayout {
+                        id: undoRow
+                        anchors.centerIn: parent
+                        spacing: 10
+                        Label { text: undoToast.message }
+                        Button {
+                            flat: true
+                            text: qsTr("Undo") + "  Ctrl+Shift+Z"
+                            Material.foreground: Material.accent
+                            onClicked: { undoToast.shown = false; backend.undoClose() }
+                        }
+                        ToolButton {
+                            implicitWidth: 24; implicitHeight: 24
+                            text: "×"
+                            onClicked: undoToast.shown = false
+                        }
+                    }
+                }
+
                 Label {
                     anchors.centerIn: parent
                     z: 1001
@@ -1092,7 +1257,7 @@ ApplicationWindow {
         }
     }
 
-    // Right-click menu for a session or tab in the list.
+    // Right-click menu for a session or tab in the list or the tab bar.
     Menu {
         id: listMenu
         property string sessionId
@@ -1105,9 +1270,19 @@ ApplicationWindow {
             radius: Math.min(6, theme.radius)
         }
         MenuItem {
+            text: qsTr("New Tab")
+            onTriggered: backend.newTab(listMenu.sessionId)
+        }
+        MenuItem {
             text: listMenu.windowId ? qsTr("Rename Tab…") : qsTr("Rename Session…")
             onTriggered: rename.ask("", listMenu.windowId ? qsTr("Rename Tab") : qsTr("Rename Session"),
                                     listMenu.label, listMenu.sessionId, listMenu.windowId)
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: listMenu.windowId ? qsTr("Close Tab") : qsTr("Close Session")
+            onTriggered: listMenu.windowId ? backend.closeTab(listMenu.sessionId, listMenu.windowId)
+                                           : backend.closeSession(listMenu.sessionId)
         }
     }
 

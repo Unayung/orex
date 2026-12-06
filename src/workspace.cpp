@@ -254,6 +254,8 @@ void Workspace::refreshHosts() {
                 emit viewChanged();
             }
             m_hosts.removeAt(i);
+            if (m_undoHost == host)
+                m_undoHost = nullptr;
             host->retry->stop();
             host->rex->deleteLater();
             host->retry->deleteLater();
@@ -314,12 +316,6 @@ void Workspace::rebuildSessions() {
                         if (rank(s) > rank(tabStatus))
                             tabStatus = s;
                     }
-                if (tabRows)
-                    panes.insert(tabRow, QVariantMap{{"kind", "tab"}, {"session_id", sessionId},
-                                                     {"window_id", window.value("window_id").toString()},
-                                                     {"label", window.value("label").toString()}, {"status", tabStatus},
-                                                     {"focused", window.value("window_id") == view.value("active_window_id")},
-                                                     {"host", host->key}, {"host_label", host->label}});
                 for (const QJsonValue &l : window.value("layers").toArray())
                     for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
                         const QString blockId = b.toObject().value("block_id").toString();
@@ -337,6 +333,25 @@ void Workspace::rebuildSessions() {
                                                                  window.value("window_id") == view.value("active_window_id")},
                                                  {"host", host->key}, {"host_label", host->label}});
                     }
+                if (!tabRows)
+                    continue;
+                QVariantMap tab{{"kind", "tab"}, {"session_id", sessionId},
+                                {"window_id", window.value("window_id").toString()},
+                                {"label", window.value("label").toString()}, {"status", tabStatus},
+                                {"focused", window.value("window_id") == view.value("active_window_id")},
+                                {"host", host->key}, {"host_label", host->label}};
+                if (panes.size() == tabRow + 1) {
+                    // A tab with one pane, as most agents' tabs are, is one
+                    // row: the tab's name, with what its program says it's
+                    // doing underneath when that says something more.
+                    const QVariantMap pane = panes.takeLast().toMap();
+                    const QString title = pane.value("label").toString();
+                    tab.insert("icon", pane.value("icon"));
+                    tab.insert("block_id", pane.value("block_id"));
+                    if (title != tab.value("label").toString())
+                        tab.insert("subtitle", title);
+                }
+                panes.insert(tabRow, tab);
             }
             if (panes.size() == 1 && !tabRows) {
                 // One pane: its title is the session's second line.
@@ -1383,6 +1398,7 @@ QVariantList Workspace::actions() const {
         {"session.previous", QT_TR_NOOP("Previous Session"), "Ctrl+Shift+Up"},
         {"session.rename", QT_TR_NOOP("Rename Session…"), ""},
         {"session.close", QT_TR_NOOP("Close Session"), ""},
+        {"undo.close", QT_TR_NOOP("Reopen Closed Pane, Tab, or Session"), "Ctrl+Shift+Z"},
         {"tab.new", QT_TR_NOOP("New Tab"), "Ctrl+Shift+T"},
         {"tab.next", QT_TR_NOOP("Next Tab"), "Ctrl+Tab"},
         {"tab.previous", QT_TR_NOOP("Previous Tab"), "Ctrl+Shift+Tab"},
@@ -1423,6 +1439,102 @@ QVariantList Workspace::actions() const {
     for (const A &a : list)
         out.append(QVariantMap{{"id", a.id}, {"title", tr(a.title)}, {"shortcut", a.shortcut}});
     return out;
+}
+
+Workspace::Host *Workspace::hostByKey(const QString &key) const {
+    for (Host *host : m_hosts)
+        if (host->key == key)
+            return host;
+    return m_hosts.isEmpty() ? nullptr : m_hosts.first();
+}
+
+void Workspace::newSession(const QString &hostKey) {
+    Host *host = hostByKey(hostKey);
+    if (!host)
+        return;
+    auto create = [this, rex = host->rex](const QJsonObject &shell) {
+        rex->call("session.create", {{"initial_windows", QJsonArray{QJsonObject{{"layout", shell}}}}},
+                  [this](const QJsonObject &result, const QJsonObject &error) {
+            // The new session reaches the list through session_created a
+            // moment later; select it once the list has it.
+            if (error.isEmpty())
+                m_wanted = result.value("session_id").toString();
+            else
+                flashStatus(tr("Couldn't start a session: %1").arg(error.value("message").toString()));
+        });
+    };
+    // On the host on screen it starts where the pane you're in is, like a
+    // new tab; another machine has no such directory.
+    if (host == m_host)
+        withNewShell(create);
+    else
+        create({{"block", QJsonObject{{"flavor", "com.superlogical.terminal.shell"}}}});
+}
+
+void Workspace::newTab(const QString &sessionId) {
+    Host *host = hostOf(sessionId);
+    if (!host)
+        return;
+    auto open = [this, host, sessionId](const QJsonObject &layout) {
+        host->rex->call("session.new_window", {{"session_id", sessionId}, {"layout", layout}, {"focus", true}},
+                        [this](const QJsonObject &, const QJsonObject &error) {
+            if (!error.isEmpty())
+                flashStatus(tr("Couldn't open a tab: %1").arg(error.value("message").toString()));
+        });
+        // A tab for a session in the list opens it there.
+        if (sessionId != m_sessionId)
+            selectSession(sessionId);
+    };
+    if (sessionId == m_sessionId)
+        withNewShell(open);
+    else
+        open({{"block", QJsonObject{{"flavor", "com.superlogical.terminal.shell"}}}});
+}
+
+void Workspace::closeTab(const QString &sessionId, const QString &windowId) {
+    Host *host = hostOf(sessionId);
+    if (!host || windowId.isEmpty())
+        return;
+    // A session's last tab takes the session with it, and only a session
+    // closed with its tab still in it can come back.
+    if (host->views.value(sessionId).value("windows").toArray().size() <= 1)
+        return closeSession(sessionId);
+    m_undoHost = host;
+    host->rex->call("session.close_window",
+                    {{"session_id", sessionId}, {"window_id", windowId}, {"undoable_for_secs", kUndoSecs}});
+    emit closedForUndo(tr("Tab closed"));
+}
+
+void Workspace::closeSession(const QString &sessionId) {
+    Host *host = hostOf(sessionId);
+    if (!host)
+        return;
+    m_undoHost = host;
+    host->rex->call("session.destroy", {{"session_id", sessionId}, {"undoable_for_secs", kUndoSecs}},
+                    [this](const QJsonObject &, const QJsonObject &error) {
+        if (!error.isEmpty())
+            flashStatus(tr("Couldn't close the session: %1").arg(error.value("message").toString()));
+    });
+    emit closedForUndo(tr("Session closed"));
+}
+
+void Workspace::undoClose() {
+    Host *host = m_undoHost ? m_undoHost : m_host;
+    if (!host)
+        return;
+    host->rex->call("client.undo_close", {}, [this](const QJsonObject &result, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return flashStatus(error.value("code").toString() == "not_found" ? tr("Nothing to reopen")
+                                                                             : error.value("message").toString());
+        const QString sessionId = result.value("session_id").toString();
+        // A session that came back is attached like a new one.
+        if (!sessionId.isEmpty() && sessionId != m_sessionId) {
+            if (hostOf(sessionId))
+                selectSession(sessionId);
+            else
+                m_wanted = sessionId;
+        }
+    });
 }
 
 void Workspace::withNewShell(std::function<void(const QJsonObject &)> then) {
@@ -1502,8 +1614,10 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
         return;
     }
     // New sessions go to the host on screen, or this machine.
-    if (id == "session.new" && !m_rex && !m_hosts.isEmpty())
-        m_rex = m_hosts.first()->rex;
+    if (id == "session.new")
+        return newSession(m_host ? m_host->key : QString());
+    if (id == "undo.close")
+        return undoClose();
     if (!m_rex || (m_sessionId.isEmpty() && id != "session.new"))
         return;
     const QString session = m_sessionId;
@@ -1533,27 +1647,14 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
         return;
     }
 
-    if (id == "session.new") {
-        // Starts where the pane you're in is, like a new tab.
-        withNewShell([this, rex = m_rex](const QJsonObject &shell) {
-            rex->call("session.create", {{"initial_windows", QJsonArray{QJsonObject{{"layout", shell}}}}},
-                      [this](const QJsonObject &result, const QJsonObject &error) {
-                // The new session reaches the list through session_created a
-                // moment later; select it once the list has it.
-                if (error.isEmpty())
-                    m_wanted = result.value("session_id").toString();
-            });
-        });
-    } else if (id == "session.next" || id == "session.previous") {
+    if (id == "session.next" || id == "session.previous") {
         stepSession(id == "session.next" ? 1 : -1);
     } else if (id == "session.rename") {
         call("session.set_label", {{"session_id", session}, {"label", arg.toString()}});
     } else if (id == "session.close") {
-        call("session.destroy", {{"session_id", session}});
+        closeSession(session);
     } else if (id == "tab.new") {
-        withNewShell([=](const QJsonObject &layout) {
-            call("session.new_window", {{"session_id", session}, {"layout", layout}, {"focus", true}});
-        });
+        newTab(session);
     } else if (id == "tab.next" || id == "tab.previous") {
         stepWindow(id == "tab.next" ? 1 : -1);
     } else if (id == "tab.goto") {
@@ -1564,7 +1665,7 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
     } else if (id == "tab.rename") {
         call("session.set_window_label", {{"session_id", session}, {"window_id", activeWindow()}, {"label", arg.toString()}});
     } else if (id == "tab.close") {
-        call("session.close_window", {{"session_id", session}, {"window_id", activeWindow()}});
+        closeTab(session, activeWindow());
     } else if (id.startsWith("pane.split.")) {
         const QString side = id.section('.', 2);
         withNewShell([=](const QJsonObject &layout) {
@@ -1574,7 +1675,9 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
                                        {"layout", layout}, {"focus", true}});
         });
     } else if (id == "pane.close") {
-        call("block.close", {{"session_id", session}, {"block_id", block}});
+        m_undoHost = m_host;
+        call("block.close", {{"session_id", session}, {"block_id", block}, {"undoable_for_secs", kUndoSecs}});
+        emit closedForUndo(tr("Pane closed"));
     } else if (id == "pane.close_others") {
         for (const auto &[other, r] : std::as_const(m_placed))
             if (other != block)

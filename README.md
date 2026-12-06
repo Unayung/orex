@@ -48,6 +48,8 @@ Ctrl+Shift+P lists every action with its key, so you can search for one.
 |---|---|
 | Ctrl+Shift+] / Ctrl+Shift+[ | Next / previous tab |
 | Ctrl+Shift+Down / Ctrl+Shift+Up | Next / previous session |
+| Ctrl+Shift+T / Ctrl+Shift+N | New tab / new session |
+| Ctrl+Shift+Z | Reopen the pane, tab, or session you just closed |
 | Ctrl+Shift+B | Show or hide the session list |
 | Ctrl+Shift+C | Copy the selection |
 | Ctrl+Shift+V, Shift+Insert | Paste the clipboard |
@@ -65,6 +67,13 @@ or mute one pane from its right-click menu; its status still shows in orex.
 When [irex](https://github.com/Unayung/irex)'s irex-push runs on the same
 machine, orex and irex share one list of muted sessions and panes. Ctrl+Shift+A lists every pane running an agent
 on every host, the ones that need you first; pick one to go there.
+
+The + at the end of the tab bar opens a tab, and the + on a machine's band
+in the session list starts a session there. Close a tab with its ×, a
+middle click, or its right-click menu; a closed pane, tab, or session can be
+brought back for a minute with Undo or Ctrl+Shift+Z. In the list, a tab with
+one pane, as an agent's tab usually is, is a single row with what the agent
+says it's doing underneath.
 
 Right-click a pane for copy, paste, split, float, zoom, and close; they act on
 that pane. Click a pane to focus it. Everything else goes to the program in the pane.

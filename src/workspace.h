@@ -120,6 +120,13 @@ public:
     Q_INVOKABLE void selectWindow(const QString &windowId);
     Q_INVOKABLE void stepWindow(int delta);
     Q_INVOKABLE void stepSession(int delta);
+    // New session on a host ("" = the one on screen), new tab in a session,
+    // and closes a person can take back with undoClose() for a while.
+    Q_INVOKABLE void newSession(const QString &hostKey);
+    Q_INVOKABLE void newTab(const QString &sessionId);
+    Q_INVOKABLE void closeTab(const QString &sessionId, const QString &windowId);
+    Q_INVOKABLE void closeSession(const QString &sessionId);
+    Q_INVOKABLE void undoClose();
     // Gives every pane back to Rex, so other clients size them again.
     Q_INVOKABLE void shutdown();
 
@@ -173,6 +180,8 @@ signals:
     // for an image, a file URL to show it from (empty otherwise).
     void pathPreview(const QString &name, const QString &image, qreal x, qreal y);
     void pathPreviewHidden();
+    // Something was closed that undoClose() can bring back for kUndoSecs.
+    void closedForUndo(const QString &message);
 
 private:
     struct Host {
@@ -202,6 +211,10 @@ private:
     void rebuildSessions();
     void pickSession(Host *host);
     Host *hostOf(const QString &sessionId) const;
+    // The host with that key, or the first one.
+    Host *hostByKey(const QString &key) const;
+    static constexpr int kUndoSecs = 60;
+    Host *m_undoHost = nullptr;  // where the newest undoable close happened
     void onEvent(Host *host, const QJsonObject &event);
     void refreshSessions(Host *host);
     // Fetches one session's view for the sidebar, and the titles of panes

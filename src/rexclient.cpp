@@ -7,7 +7,7 @@
 
 // The API revision this client was written against. The server translates
 // older and newer shapes, so this only moves when orex uses something new.
-static constexpr int kApiRevision = 13; // 13: download_begin
+static constexpr int kApiRevision = 37; // 13: download_begin; 37: undoable closes, client.undo_close
 
 RexClient::RexClient(QObject *parent) : QObject(parent) {
     connect(&m_ws, &WsClient::opened, this, [this] {
