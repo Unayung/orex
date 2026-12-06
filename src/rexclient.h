@@ -5,6 +5,7 @@
 
 #include <QHash>
 #include <QJsonObject>
+#include <QProcess>
 #include <QObject>
 #include <functional>
 
@@ -18,6 +19,7 @@ public:
     using Callback = std::function<void(const QJsonObject &payload, const QJsonObject &error)>;
 
     explicit RexClient(QObject *parent = nullptr);
+    ~RexClient() override;
 
     // The server's address: $REX_SERVER in any form parseEndpoint() takes,
     // else the local server's socket, /run/user/<uid>/rex/server.sock.
@@ -54,9 +56,14 @@ signals:
 private:
     void onText(const QByteArray &utf8);
     void tryNext();
+    void openSsh(const QString &address);
+    void fail(const QString &reason);
+    void stopTunnel();
     static QJsonObject lostError();
 
     WsClient m_ws;
+    // The ssh forwarding an ssh:// address's server socket to a local one.
+    QProcess *m_tunnel = nullptr;
     QList<Endpoint> m_candidates;
     QStringList m_failures;
     Endpoint m_endpoint;

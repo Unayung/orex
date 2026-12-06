@@ -1914,7 +1914,7 @@ ApplicationWindow {
             TextField {
                 id: hostAddress
                 Layout.fillWidth: true
-                placeholderText: qsTr("Address, such as https://mac.tail1234.ts.net")
+                placeholderText: qsTr("Address, such as https://mac.tail1234.ts.net or ssh://pc")
                 enabled: !addHost.testing
                 onAccepted: addHost.submit()
             }
@@ -1923,7 +1923,7 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
                 opacity: 0.6
-                text: qsTr("A Rex server on your tailnet: its https:// address, or just the host name.")
+                text: qsTr("A Rex server on your tailnet: its https:// address or just the host name. Or ssh://[user@]host, if ssh logs in there without a password.")
             }
             Label {
                 Layout.fillWidth: true

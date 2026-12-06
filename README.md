@@ -29,6 +29,13 @@ orex work           # opens the session labeled "work"
 orex connects to `$REX_SERVER`, or to the local server's socket at
 `/run/user/$UID/rex/server.sock`.
 
+The hosts in `rex hosts` show up in the session list too. A host's address can
+be `https://`, as Rex's Tailscale and login servers give, or
+`ssh://[USER@]HOST[:PORT]`, the way the rex CLI takes it: orex runs your own
+`ssh`, so `~/.ssh/config` aliases, keys, and the agent apply, starts the Rex
+server over there if it isn't running, and forwards its socket. ssh has to log
+in without asking for a password.
+
 When orex shows a pane, it becomes the pane's owner, so the pane takes the size of
 orex's window. The Mac app's view of that pane is resized until orex closes and gives
 it back.

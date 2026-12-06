@@ -1,7 +1,12 @@
 #include "rexclient.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QFile>
 #include <QJsonDocument>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
 #include <utility>
 #include <unistd.h>
 
@@ -63,14 +68,108 @@ void RexClient::open(const QString &address) {
     ++m_generation;
     m_opened = false;
     m_failures.clear();
+    stopTunnel();
+    if (address.trimmed().startsWith(QLatin1String("ssh://")))
+        return openSsh(address.trimmed());
     QString error;
     m_candidates = parseEndpoint(address, &error);
-    if (m_candidates.isEmpty()) {
-        // Like a failed connection, this is reported after open() returns.
-        QMetaObject::invokeMethod(this, [this, error] { emit closed(error); }, Qt::QueuedConnection);
-        return;
-    }
+    if (m_candidates.isEmpty())
+        return fail(error);
     tryNext();
+}
+
+RexClient::~RexClient() { stopTunnel(); }
+
+void RexClient::stopTunnel() {
+    if (!m_tunnel)
+        return;
+    m_tunnel->disconnect(this);
+    m_tunnel->kill();
+    m_tunnel->waitForFinished(1000);
+    // A killed ssh leaves its listening socket behind.
+    QFile::remove(m_tunnel->property("socket").toString());
+    m_tunnel->deleteLater();
+    m_tunnel = nullptr;
+}
+
+void RexClient::fail(const QString &reason) {
+    // Like a failed connection, this is reported after open() returns.
+    QMetaObject::invokeMethod(this, [this, reason, generation = m_generation] {
+        if (generation == m_generation)
+            emit closed(reason);
+    }, Qt::QueuedConnection);
+}
+
+// ssh://[USER@]HOST[:PORT][/SOCKET], reached the way the rex CLI reaches it:
+// the system ssh, so ~/.ssh/config, keys, and the agent apply, asks the remote
+// rex for its socket (starting the server, unless REX_AUTOSTART says not to),
+// then forwards that socket to a local one, an ordinary Unix endpoint. The
+// connection's data streams share the forward.
+void RexClient::openSsh(const QString &address) {
+    const QUrl url(address, QUrl::StrictMode);
+    if (!url.isValid() || url.host().isEmpty())
+        return fail(QStringLiteral("%1: not an ssh address").arg(address));
+    // From the text, not the QUrl, which lowercases the host: ~/.ssh/config
+    // matches Host aliases case-sensitively.
+    const QString rest = address.mid(6);
+    const QString target = QStringLiteral("ssh://") + rest.left(rest.indexOf(QLatin1Char('/')));
+    const QStringList common{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=5"};
+    const quint64 generation = m_generation;
+
+    auto forward = [this, address, target, common, generation](const QString &remote) {
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        const QString local = QStringLiteral("%1/orex-ssh-%2.sock").arg(dir,
+            QString::fromLatin1(QCryptographicHash::hash(address.toUtf8(), QCryptographicHash::Sha1).toHex().left(16)));
+        QFile::remove(local);
+        m_tunnel = new QProcess(this);
+        m_tunnel->setProperty("socket", local);
+        m_tunnel->setProcessChannelMode(QProcess::ForwardedOutputChannel);
+        auto *poll = new QTimer(m_tunnel);
+        connect(poll, &QTimer::timeout, this, [this, poll, local] {
+            if (!QFile::exists(local))
+                return;
+            poll->stop();
+            Endpoint e;
+            e.socketPath = local;
+            m_candidates = {e};
+            tryNext();
+        });
+        connect(m_tunnel, &QProcess::finished, this, [this, poll, target, generation] {
+            if (generation != m_generation)
+                return;
+            const QString why = QString::fromLocal8Bit(m_tunnel->readAllStandardError()).trimmed();
+            // Once connected, the closed socket reports the loss instead.
+            if (poll->isActive())
+                fail(QStringLiteral("ssh %1: %2").arg(target, why.isEmpty() ? QStringLiteral("forwarding failed") : why));
+        });
+        m_tunnel->start("ssh", QStringList(common) << "-N" << "-o" << "ExitOnForwardFailure=yes"
+                        << "-o" << "StreamLocalBindUnlink=yes" << "-o" << "StreamLocalBindMask=0177"
+                        << "-L" << local + ':' + remote << "--" << target);
+        poll->start(100);
+    };
+
+    if (url.path().length() > 1)
+        return forward(url.path());
+
+    // The same check the rex CLI runs; ~/.local/bin is where an
+    // unprivileged install puts rex, and a non-login shell may not have it.
+    auto *ask = new QProcess(this);
+    connect(ask, &QProcess::finished, this, [this, ask, target, forward, generation](int code) {
+        ask->deleteLater();
+        if (generation != m_generation)
+            return;
+        const QByteArray out = ask->readAllStandardOutput();
+        const QString remote = QJsonDocument::fromJson(out).object().value("endpoint").toString();
+        if (code != 0 || !remote.startsWith(QLatin1String("unix://"))) {
+            const QString why = QString::fromLocal8Bit(ask->readAllStandardError()).trimmed();
+            return fail(QStringLiteral("ssh %1: %2").arg(target, why.isEmpty() ? QStringLiteral("no Rex server there") : why));
+        }
+        forward(remote.mid(7));
+    });
+    ask->start("ssh", QStringList(common) << "-o" << "ClearAllForwardings=yes" << "--" << target
+               << "sh -c 'PATH=\"$PATH:$HOME/.local/bin\"; case \"${REX_AUTOSTART-}\" in \"\"|1|t|T|true|TRUE|True) "
+                  "GODEBUG= rex server start --json;; *) GODEBUG= rex server status --json;; esac'");
 }
 
 void RexClient::tryNext() {
