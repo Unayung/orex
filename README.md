@@ -58,7 +58,7 @@ Ctrl+Shift+P lists every action with its key, so you can search for one.
 | Ctrl+Shift+T / Ctrl+Shift+N | New tab / new session |
 | Ctrl+Shift+Z | Reopen the pane, tab, or session you just closed |
 | Ctrl+Alt+F | Filter the tabs in the session list |
-| Ctrl+Shift+. | Show only tabs with activity, or every tab |
+| Ctrl+Shift+. | Turn Activity on or off |
 
 Every shortcut can be changed in Settings › Keyboard shortcuts: click one and press the new keys.
 | Ctrl+Shift+B | Show or hide the session list |
@@ -83,8 +83,9 @@ The session list works like Rex's sidebar: each machine, its sessions as
 headings, and each session's tabs on one card, a row per tab with up to three
 of its panes' icons stacked. A session folds with its chevron, and orex
 remembers which are folded. The field at the bottom filters tabs by title
-(Ctrl+Alt+F), and the eye shows only tabs whose program reports a status
-(Ctrl+Shift+.).
+(Ctrl+Alt+F). The eye (Ctrl+Shift+.) turns on Activity, which lists every pane
+whose program reports a status, grouped as Rex groups it by priority: Blocked,
+Done, then Working. Each row names its session and the program's message.
 
 Tabs and pane headers are named the way Rex names them: a tab you or an agent
 labeled keeps its label; any other tab takes the running program and its

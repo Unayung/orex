@@ -219,8 +219,11 @@ ApplicationWindow {
                     required property int index
                     readonly property string kind: modelData.kind ?? "session"
                     readonly property bool isHost: kind === "host"
-                    readonly property bool isSession: kind === "session"
-                    readonly property bool isTab: kind === "tab"
+                    readonly property bool isSession: kind === "session" || isGroup
+                    // In Activity: a priority group's heading, and a pane under it.
+                    readonly property bool isGroup: kind === "group"
+                    readonly property bool isPane: kind === "pane"
+                    readonly property bool isTab: kind === "tab" || isPane
                     readonly property bool placeholder: kind === "placeholder"
                     readonly property bool current: modelData.session_id === backend.currentSession
                                                     && modelData.host === backend.currentHost
@@ -228,7 +231,7 @@ ApplicationWindow {
                     readonly property color statusColor: status === "blocked" || status === "error" ? theme.red
                                                        : status === "done" ? theme.green : Material.accent
                     width: ListView.view.width
-                    height: isHost ? (index === 0 ? 40 : 52) : isSession ? 32 : isTab ? 38 : 30
+                    height: isHost ? (index === 0 ? 40 : 52) : isSession ? 32 : isPane ? 48 : isTab ? 38 : 30
 
                     HoverHandler { id: hover }
 
@@ -300,6 +303,7 @@ ApplicationWindow {
                                 color: row.statusColor
                             }
                             IconButton {
+                                visible: !row.isGroup
                                 glyph: "plus"
                                 tip: qsTr("New tab in %1").arg(row.modelData.label ?? "")
                                 onClicked: backend.newTab(row.modelData.session_id)
@@ -399,10 +403,26 @@ ApplicationWindow {
                             font.weight: row.modelData.focused ? Font.DemiBold : Font.Normal
                             color: theme.foreground
                             text: (row.modelData.rang ? "🔔 " : "") + window.titleMarkup(row.modelData.name ?? row.modelData.title, row.modelData.detail)
+                            anchors.verticalCenterOffset: row.isPane ? -8 : 0
+                        }
+                        // In Activity, the pane's session under its title.
+                        Label {
+                            visible: row.isPane
+                            anchors.left: stack.right
+                            anchors.leftMargin: 10
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.verticalCenterOffset: 9
+                            elide: Text.ElideRight
+                            // Its status message too, as Rex's Activity rows show it.
+                            text: (row.modelData.where ?? "") + ((row.modelData.msg ?? "").length > 0 ? " · " + row.modelData.msg : "")
+                            font.pixelSize: 11
+                            opacity: 0.55
                         }
                         IconButton {
                             id: tabMore
-                            visible: hover.hovered || (row.modelData.focused ?? false)
+                            visible: !row.isPane && (hover.hovered || (row.modelData.focused ?? false))
                             anchors.right: parent.right
                             anchors.rightMargin: 4
                             anchors.verticalCenter: parent.verticalCenter
@@ -441,17 +461,19 @@ ApplicationWindow {
                     ToolTip.delay: 700
                     TapHandler {
                         enabled: row.isTab || row.isSession
-                        onTapped: row.isTab ? backend.focusTab(row.modelData.session_id, row.modelData.window_id)
-                                            : backend.selectSession(row.modelData.session_id)
+                        onTapped: row.isPane ? backend.focusPane(row.modelData.session_id, row.modelData.block_id)
+                                : row.isGroup ? backend.toggleCollapsed(row.modelData.host, row.modelData.session_id)
+                                : row.isTab ? backend.focusTab(row.modelData.session_id, row.modelData.window_id)
+                                : backend.selectSession(row.modelData.session_id)
                     }
                     TapHandler {
-                        enabled: row.isTab
+                        enabled: row.isTab && !row.isPane
                         acceptedButtons: Qt.MiddleButton
                         onTapped: backend.closeTab(row.modelData.session_id, row.modelData.window_id)
                     }
                     TapHandler {
                         id: rightTap
-                        enabled: row.isSession || row.isTab
+                        enabled: (row.isSession || row.isTab) && !row.isGroup && !row.isPane
                         acceptedButtons: Qt.RightButton
                         onTapped: {
                             listMenu.sessionId = row.modelData.session_id

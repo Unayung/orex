@@ -428,7 +428,51 @@ void Workspace::rebuildSessions() {
     const auto rank = [](const QString &x) { return x == "blocked" || x == "error" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
     const QString filter = m_sidebarFilter.trimmed();
     QVariantList list;
-    for (const Host *host : std::as_const(m_hosts)) {
+    if (m_activityOnly) {
+        // Activity, as Rex groups it by priority: one row per pane whose
+        // program reports a status, under Blocked, Done, and Working, each
+        // naming its session. ponytail: idle programs stay out (Rex's
+        // "Include idle processes" setting), and there's no Group By Session.
+        const QString focused = focusedBlock();
+        const QList<QPair<QString, QString>> groups{{"blocked", tr("Blocked")}, {"done", tr("Done")}, {"working", tr("Working")}};
+        QHash<QString, QVariantList> rows;
+        for (const QVariant &v : activity()) {
+            QVariantMap r = v.toMap();
+            QString status = r.value("status").toString();
+            if (status == "error")
+                status = "blocked";
+            if (status != "blocked" && status != "done" && status != "working")
+                continue;
+            if (!filter.isEmpty() && !r.value("title").toString().contains(filter, Qt::CaseInsensitive)
+                && !r.value("shortcut").toString().contains(filter, Qt::CaseInsensitive))
+                continue;
+            rows[status].append(QVariantMap{{"kind", "pane"}, {"session_id", r.value("session_id")}, {"block_id", r.value("id")},
+                                            {"title", r.value("title")}, {"name", r.value("title")}, {"detail", ""},
+                                            {"where", r.value("shortcut")}, {"msg", m_programs.value(r.value("id").toString()).msg},
+                                            {"icons", QVariantList{r.value("icon")}},
+                                            {"status", r.value("status")}, {"rang", m_bells.contains(r.value("id").toString())},
+                                            {"focused", r.value("id").toString() == focused}});
+        }
+        for (const auto &[key, label] : groups) {
+            const QVariantList &panes = rows.value(key);
+            if (panes.isEmpty())
+                continue;
+            const bool collapsed = m_collapsed.contains("activity/" + key) && filter.isEmpty();
+            list.append(QVariantMap{{"kind", "group"}, {"host", "activity"}, {"session_id", key}, {"label", label},
+                                    {"status", key}, {"collapsed", collapsed}, {"tabs", panes.size()}});
+            for (int i = 0; !collapsed && i < panes.size(); ++i) {
+                QVariantMap pane = panes.at(i).toMap();
+                pane.insert("first", i == 0);
+                pane.insert("last", i == panes.size() - 1);
+                list.append(pane);
+            }
+        }
+        if (list.isEmpty())
+            list.append(QVariantMap{{"session_id", ""}, {"kind", "placeholder"}, {"host", ""},
+                                    {"label", filter.isEmpty() ? tr("No activity") : tr("No matches")}, {"placeholder", true}});
+    }
+    const QList<Host *> hosts = m_activityOnly ? QList<Host *>() : m_hosts;
+    for (const Host *host : hosts) {
         list.append(QVariantMap{{"kind", "host"}, {"host", host->key}, {"host_label", host->label},
                                 {"session_id", ""}, {"label", host->label}, {"detail", host->problem}});
         int shown = 0;
