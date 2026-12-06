@@ -3,6 +3,7 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFileInfo>
 #include <QFile>
 #include <QColor>
@@ -18,6 +19,7 @@
 #include <QSysInfo>
 #include <QUuid>
 #include <QRectF>
+#include <QRegularExpression>
 #include <QUrl>
 #include <memory>
 
@@ -98,6 +100,9 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     m_fontSize = QSettings().value("fontSize", 12.0).toDouble();
     m_desktopNotifications = QSettings().value("desktopNotifications", true).toBool();
     m_copyOnSelect = QSettings().value("copyOnSelect", true).toBool();
+    m_preferGenerated = QSettings().value("preferGeneratedTitles", true).toBool();
+    for (const QString &key : QSettings().value("collapsedSessions").toStringList())
+        m_collapsed.insert(key);
     // Older orex kept "host key|session ID"; IDs alone are what irex-push shares.
     for (const QString &key : QSettings().value("mutedSessions").toStringList())
         m_muted.insert(key.section('|', -1));
@@ -288,87 +293,209 @@ void Workspace::setSessions(Host *host, const QJsonArray &sessions) {
             return selectSession(m_wanted);
 }
 
+// Names people know programs by, for the titles Rex generates.
+QString Workspace::programName(const QString &blockId) const {
+    const Program program = m_programs.value(blockId);
+    if (!program.app.isEmpty())
+        return program.app;  // what the program calls itself (OSC 7501)
+    static const QHash<QString, QString> names{
+        {"claude", "Claude Code"}, {"codex", "Codex"}, {"hermes", "Hermes"}, {"gemini", "Gemini"},
+        {"opencode", "OpenCode"}, {"copilot", "Copilot"}, {"kimi", "Kimi"}, {"nvim", "Neovim"},
+        {"vim", "Vim"}, {"lazygit", "Lazygit"}, {"k9s", "K9s"}, {"docker", "Docker"}, {"ssh", "SSH"}};
+    const QString agent = m_agents.value(blockId);
+    if (!agent.isEmpty())
+        return names.value(agent, agent);
+    return names.value(program.process, program.process);
+}
+
+QString Workspace::shortDir(const Host *host, const QString &blockId) const {
+    QString dir = m_programs.value(blockId).cwd;
+    if (dir.isEmpty())
+        return {};
+    // This machine's home is known; another's is guessed from the usual places.
+    const QString home = QDir::homePath();
+    if (host && host->key == "local" && (dir == home || dir.startsWith(home + '/')))
+        return '~' + dir.mid(home.size());
+    static const QRegularExpression otherHome("^/(home|Users)/[^/]+(?=/|$)");
+    return dir.replace(otherHome, "~");
+}
+
+QString Workspace::paneTitle(const Host *host, const QString &blockId) const {
+    const QString name = programName(blockId);
+    const QString shell = m_titles.value(blockId);
+    if ((m_preferGenerated || shell.isEmpty()) && !name.isEmpty()) {
+        const QString dir = shortDir(host, blockId);
+        return dir.isEmpty() ? name : name + ' ' + dir;
+    }
+    return shell;
+}
+
+QString Workspace::headerName(const QString &blockId, const QString &title) const {
+    const QString name = programName(blockId);
+    return (m_preferGenerated || m_titles.value(blockId).isEmpty()) && !name.isEmpty() ? name : title;
+}
+
+QString Workspace::headerDetail(const QString &blockId) const {
+    const QString name = programName(blockId);
+    return (m_preferGenerated || m_titles.value(blockId).isEmpty()) && !name.isEmpty() ? shortDir(m_host, blockId) : QString();
+}
+
+bool Workspace::hasDefaultLabel(const QJsonObject &window) {
+    // The server names a tab nobody named "Window" and its ID's last 8 digits.
+    return window.value("label").toString() == "Window " + window.value("window_id").toString().right(8);
+}
+
+QString Workspace::tabTitle(const Host *host, const QJsonObject &window) const {
+    const QStringList parts = tabTitleParts(host, window);
+    return parts.at(1).isEmpty() ? parts.at(0) : parts.at(0) + ' ' + parts.at(1);
+}
+
+QStringList Workspace::tabTitleParts(const Host *host, const QJsonObject &window) const {
+    if (!hasDefaultLabel(window))
+        return {window.value("label").toString(), QString()};
+    QString focused = window.value("focused_block_id").toString(), first, label;
+    for (const QJsonValue &l : window.value("layers").toArray())
+        for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
+            const QString blockId = b.toObject().value("block_id").toString();
+            const QString status = m_programStatus.value(blockId);
+            // A program waiting on you says what for, as Rex's tabs do.
+            if ((status == "blocked" || status == "error") && !m_programs.value(blockId).msg.isEmpty())
+                return {m_programs.value(blockId).msg, QString()};
+            if (first.isEmpty()) {
+                first = blockId;
+                label = b.toObject().value("label").toString();
+            }
+        }
+    const QString blockId = focused.isEmpty() ? first : focused;
+    const QString name = programName(blockId), shell = m_titles.value(blockId);
+    if ((m_preferGenerated || shell.isEmpty()) && !name.isEmpty())
+        return {name, shortDir(host, blockId)};
+    if (!shell.isEmpty())
+        return {shell, QString()};
+    return {label.isEmpty() ? window.value("label").toString() : label, QString()};
+}
+
+void Workspace::programChanged(Host *host, const QString &blockId) {
+    rebuildSessions();
+    updatePaneSlot(blockId, "name", headerName(blockId, m_titles.value(blockId)));
+    updatePaneSlot(blockId, "detail", headerDetail(blockId));
+    if (host == m_host)
+        emit viewChanged();  // the tab bar's titles and icons
+}
+
+void Workspace::setPreferGeneratedTitles(bool on) {
+    if (on == m_preferGenerated)
+        return;
+    m_preferGenerated = on;
+    QSettings().setValue("preferGeneratedTitles", on);
+    emit settingsChanged();
+    for (auto it = m_panes.cbegin(); it != m_panes.cend(); ++it)
+        programChanged(m_host, it.key());
+    rebuildSessions();
+    emit viewChanged();
+}
+
+void Workspace::setSidebarFilter(const QString &text) {
+    if (text == m_sidebarFilter)
+        return;
+    m_sidebarFilter = text;
+    rebuildSessions();
+}
+
+void Workspace::setActivityOnly(bool on) {
+    if (on == m_activityOnly)
+        return;
+    m_activityOnly = on;
+    rebuildSessions();
+}
+
+void Workspace::toggleCollapsed(const QString &hostKey, const QString &sessionId) {
+    const QString key = hostKey + '/' + sessionId;
+    if (!m_collapsed.remove(key))
+        m_collapsed.insert(key);
+    QSettings().setValue("collapsedSessions", QStringList(m_collapsed.cbegin(), m_collapsed.cend()));
+    rebuildSessions();
+}
+
 void Workspace::rebuildSessions() {
-    // One flat list for the sidebar, grouped by host_label: each session,
-    // then its panes when it has more than one. A host without sessions gets
-    // a placeholder row that says why.
+    // The list, the way Rex's sidebar shows it: each host, then each of its
+    // sessions as a heading, then that session's tabs, one row each (a tab's
+    // panes show as its stacked icons). A host without sessions gets a
+    // placeholder row that says why.
+    const auto rank = [](const QString &x) { return x == "blocked" || x == "error" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
+    const QString filter = m_sidebarFilter.trimmed();
     QVariantList list;
     for (const Host *host : std::as_const(m_hosts)) {
+        list.append(QVariantMap{{"kind", "host"}, {"host", host->key}, {"host_label", host->label},
+                                {"session_id", ""}, {"label", host->label}, {"detail", host->problem}});
+        int shown = 0;
         for (const QVariant &s : host->sessions) {
             QVariantMap row = s.toMap();
             const QString sessionId = row.value("session_id").toString();
+            const bool sessionMatches = !filter.isEmpty() && row.value("label").toString().contains(filter, Qt::CaseInsensitive);
+            const QJsonObject view = host->views.value(sessionId);
+            const bool current = host == m_host && sessionId == m_sessionId;
+            QVariantList tabs;
+            QString sessionStatus;
+            for (const QJsonValue &w : view.value("windows").toArray()) {
+                const QJsonObject window = w.toObject();
+                QString tabStatus;
+                QVariantList icons;
+                int panes = 0;
+                bool bell = false;
+                for (const QJsonValue &l : window.value("layers").toArray())
+                    for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
+                        const QString blockId = b.toObject().value("block_id").toString();
+                        const QString st = m_programStatus.value(blockId);
+                        if (rank(st) > rank(tabStatus))
+                            tabStatus = st;
+                        bell = bell || m_bells.contains(blockId);
+                        // Up to three pane icons, stacked, as Rex's vertical tabs show them.
+                        if (++panes <= 3)
+                            icons.append(agentIcon(m_agents.value(blockId)));
+                    }
+                if (rank(tabStatus) > rank(sessionStatus))
+                    sessionStatus = tabStatus;
+                const QStringList parts = tabTitleParts(host, window);
+                const QString title = parts.at(1).isEmpty() ? parts.at(0) : parts.at(0) + ' ' + parts.at(1);
+                if (m_activityOnly && (tabStatus.isEmpty() || tabStatus == "idle"))
+                    continue;
+                if (!filter.isEmpty() && !sessionMatches && !title.contains(filter, Qt::CaseInsensitive))
+                    continue;
+                tabs.append(QVariantMap{{"kind", "tab"}, {"session_id", sessionId},
+                                        {"window_id", window.value("window_id").toString()},
+                                        {"label", window.value("label").toString()}, {"title", title},
+                                        {"name", parts.at(0)}, {"detail", parts.at(1)}, {"icons", icons}, {"panes", panes}, {"status", tabStatus}, {"rang", bell},
+                                        {"focused", current && window.value("window_id") == view.value("active_window_id")},
+                                        {"host", host->key}, {"host_label", host->label}});
+            }
+            // Filtering or showing activity: sessions with nothing to show go.
+            if ((m_activityOnly || !filter.isEmpty()) && tabs.isEmpty() && !sessionMatches)
+                continue;
+            const bool collapsed = m_collapsed.contains(host->key + '/' + sessionId) && filter.isEmpty();
             row.insert("kind", "session");
             row.insert("muted", m_muted.contains(sessionId));
             row.insert("host", host->key);
             row.insert("host_label", host->label);
-            // The panes, tab by tab, in layout order. With more than one tab,
-            // each tab gets a row of its own above its panes.
-            QVariantList panes;
-            const QJsonObject view = host->views.value(sessionId);
-            const QJsonArray windows = view.value("windows").toArray();
-            const bool tabRows = windows.size() > 1;
-            const auto rank = [](const QString &x) { return x == "blocked" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
-            for (const QJsonValue &w : windows) {
-                const QJsonObject window = w.toObject();
-                const int tabRow = panes.size();
-                QString tabStatus;
-                for (const QJsonValue &l : window.value("layers").toArray())
-                    for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
-                        const QString s = m_programStatus.value(b.toObject().value("block_id").toString());
-                        if (rank(s) > rank(tabStatus))
-                            tabStatus = s;
-                    }
-                for (const QJsonValue &l : window.value("layers").toArray())
-                    for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
-                        const QString blockId = b.toObject().value("block_id").toString();
-                        QString title = m_titles.value(blockId);
-                        if (title.isEmpty())
-                            title = b.toObject().value("label").toString();
-                        if (m_bells.contains(blockId))
-                            title.prepend(QStringLiteral("🔔 "));
-                        if (m_muted.contains(blockId))
-                            title.prepend(QStringLiteral("🔕 "));
-                        panes.append(QVariantMap{{"kind", "pane"}, {"session_id", sessionId}, {"block_id", blockId},
-                                                 {"depth", tabRows ? 3 : 2}, {"icon", agentIcon(m_agents.value(blockId))},
-                                                 {"label", title}, {"status", m_programStatus.value(blockId)},
-                                                 {"focused", blockId == window.value("focused_block_id").toString() &&
-                                                                 window.value("window_id") == view.value("active_window_id")},
-                                                 {"host", host->key}, {"host_label", host->label}});
-                    }
-                if (!tabRows)
-                    continue;
-                QVariantMap tab{{"kind", "tab"}, {"session_id", sessionId},
-                                {"window_id", window.value("window_id").toString()},
-                                {"label", window.value("label").toString()}, {"status", tabStatus},
-                                {"focused", window.value("window_id") == view.value("active_window_id")},
-                                {"host", host->key}, {"host_label", host->label}};
-                if (panes.size() == tabRow + 1) {
-                    // A tab with one pane, as most agents' tabs are, is one
-                    // row: the tab's name, with what its program says it's
-                    // doing underneath when that says something more.
-                    const QVariantMap pane = panes.takeLast().toMap();
-                    const QString title = pane.value("label").toString();
-                    tab.insert("icon", pane.value("icon"));
-                    tab.insert("block_id", pane.value("block_id"));
-                    if (title != tab.value("label").toString())
-                        tab.insert("subtitle", title);
-                }
-                panes.insert(tabRow, tab);
-            }
-            if (panes.size() == 1 && !tabRows) {
-                // One pane: its title is the session's second line.
-                row.insert("subtitle", panes.first().toMap().value("label"));
-                row.insert("icon", panes.first().toMap().value("icon"));
-                row.insert("status", panes.first().toMap().value("status"));
-                list.append(row);
-            } else {
-                list.append(row);
-                list.append(panes);
+            row.insert("collapsed", collapsed);
+            row.insert("status", sessionStatus);
+            row.insert("tabs", tabs.size());
+            list.append(row);
+            ++shown;
+            if (collapsed)
+                continue;
+            // The first and last tab round the group's card.
+            for (int i = 0; i < tabs.size(); ++i) {
+                QVariantMap tab = tabs.at(i).toMap();
+                tab.insert("first", i == 0);
+                tab.insert("last", i == tabs.size() - 1);
+                list.append(tab);
             }
         }
-        if (host->sessions.isEmpty()) {
+        if (host->sessions.isEmpty() || (shown == 0 && (m_activityOnly || !filter.isEmpty()))) {
             // The full reason goes in a tooltip; the row stays short.
-            const QString label = host->problem.isEmpty() ? tr("No sessions")
+            const QString label = !host->sessions.isEmpty() ? (m_activityOnly ? tr("No activity") : tr("No matches"))
+                                : host->problem.isEmpty() ? tr("No sessions")
                                 : host->problem == tr("Connecting…") ? host->problem
                                 : tr("Unreachable, retrying…");
             list.append(QVariantMap{{"session_id", ""}, {"kind", "placeholder"}, {"host", host->key},
@@ -399,7 +526,7 @@ QVariantList Workspace::activity() const {
                         const QString agent = m_agents.value(blockId);
                         if (agent.isEmpty() && (status.isEmpty() || status == "idle"))
                             continue;
-                        QString title = m_titles.value(blockId);
+                        QString title = paneTitle(host, blockId);
                         if (title.isEmpty())
                             title = b.toObject().value("label").toString();
                         rows.append({{"id", blockId}, {"session_id", sessionId}, {"title", title},
@@ -440,16 +567,23 @@ QString Workspace::agentIcon(const QString &agent) {
 void Workspace::fetchAgent(Host *host, const QString &sessionId, const QString &blockId) {
     host->rex->call("com.superlogical.terminal.process",
                     {{"session_id", sessionId}, {"block_id", blockId}, {"args", QJsonObject{}}},
-                    [this, blockId](const QJsonObject &result, const QJsonObject &error) {
+                    [this, host, blockId](const QJsonObject &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
-        const QString agent = agentOf(result.value("foreground").toObject());
-        if (agent == m_agents.value(blockId))
+        const QJsonObject foreground = result.value("foreground").toObject();
+        const QString agent = agentOf(foreground);
+        QString cwd = foreground.value("cwd").toString();
+        if (cwd.isEmpty())
+            cwd = result.value("child").toObject().value("cwd").toString();
+        Program &program = m_programs[blockId];
+        const QString process = foreground.value("name").toString();
+        if (agent == m_agents.value(blockId) && process == program.process && cwd == program.cwd)
             return;
+        program.process = process;
+        program.cwd = cwd;
         m_agents.insert(blockId, agent);
-        rebuildSessions();
         updatePaneSlot(blockId, "icon", agentIcon(agent));
-        emit viewChanged();  // the tab bar shows the agent too
+        programChanged(host, blockId);
     });
 }
 
@@ -483,11 +617,14 @@ void Workspace::fetchSessionView(Host *host, const QString &sessionId) {
                     fetchAgent(host, sessionId, blockId);
                     // A status reported before orex connected comes only from here.
                     host->rex->call("com.superlogical.terminal.program_status", target,
-                                    [this, blockId](const QJsonObject &result, const QJsonObject &) {
+                                    [this, host, blockId](const QJsonObject &result, const QJsonObject &) {
                         const QJsonArray records = result.value("records").toArray();
                         if (!records.isEmpty()) {
-                            m_programStatus.insert(blockId, records.first().toObject().value("state").toString());
-                            rebuildSessions();
+                            const QJsonObject record = records.first().toObject();
+                            m_programStatus.insert(blockId, record.value("state").toString());
+                            m_programs[blockId].app = record.value("effective_app").toString();
+                            m_programs[blockId].msg = record.value("msg").toString();
+                            programChanged(host, blockId);
                         }
                     });
                 }
@@ -553,13 +690,14 @@ QVariantList Workspace::windows() const {
                 if (agent.isEmpty())
                     agent = m_agents.value(blockId);  // the first agent names the tab's icon
                 const QString s = m_programStatus.value(blockId);
-                const auto rank = [](const QString &x) { return x == "blocked" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
+                const auto rank = [](const QString &x) { return x == "blocked" || x == "error" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
                 if (rank(s) > rank(status))
                     status = s;
             }
         list.append(QVariantMap{{"window_id", window.value("window_id").toString()},
-                                {"label", window.value("label").toString()}, {"status", status},
-                                {"icon", agentIcon(agent)}});
+                                {"label", window.value("label").toString()}, {"title", tabTitle(m_host, window)},
+                                {"name", tabTitleParts(m_host, window).at(0)}, {"detail", tabTitleParts(m_host, window).at(1)},
+                                {"status", status}, {"icon", agentIcon(agent)}});
     }
     return list;
 }
@@ -778,18 +916,37 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
             const QString blockId = block.value("block_id").toString();
             if (name == "title_changed") {
                 m_titles.insert(blockId, block.value("payload").toObject().value("title").toString());
-                rebuildSessions();
                 updatePaneSlot(blockId, "title", m_titles.value(blockId));
+                programChanged(host, blockId);
+            } else if (name == "pwd_changed") {
+                QString pwd = block.value("payload").toObject().value("pwd").toString();
+                if (pwd.startsWith("file://"))
+                    pwd = QUrl(pwd).path();
+                if (!pwd.isEmpty() && pwd != m_programs.value(blockId).cwd) {
+                    m_programs[blockId].cwd = pwd;
+                    programChanged(host, blockId);
+                }
             } else if (name == "process_changed") {
                 // Someone started or left an agent in this pane.
                 fetchAgent(host, payload.value("session_id").toString(), blockId);
             } else if (name == "clipboard_written") {
                 clipboardWritten(host, payload.value("session_id").toString(), blockId, block.value("payload").toObject());
             } else if (name == "program_status_changed") {
-                const QString now = block.value("payload").toObject().value("record").toObject().value("state").toString();
+                const QJsonObject record = block.value("payload").toObject().value("record").toObject();
+                const QString now = record.value("state").toString();
+                Program &program = m_programs[blockId];
+                const bool named = program.app != record.value("effective_app").toString() ||
+                                   program.msg != record.value("msg").toString();
+                program.app = record.value("effective_app").toString();
+                program.msg = record.value("msg").toString();
                 programStatusChanged(host, blockId, m_programStatus.value(blockId), now);
+                if (named)
+                    programChanged(host, blockId);
             } else if (name == "program_status_removed") {
+                m_programs[blockId].app.clear();
+                m_programs[blockId].msg.clear();
                 programStatusChanged(host, blockId, m_programStatus.value(blockId), QString());
+                programChanged(host, blockId);
             } else if (name == "url_clicked") {
                 // Every attached client hears of a click, so open only what a
                 // click in orex just asked for, and only web and mail links.
@@ -1078,6 +1235,7 @@ void Workspace::layoutPanes() {
         slotList.append(QVariantMap{{"block_id", blockId}, {"x", slot.x()}, {"y", slot.y()}, {"width", slot.width()},
                                  {"height", slot.height()}, {"z", place.z}, {"floating", place.z > 0},
                                  {"title", title}, {"icon", agentIcon(m_agents.value(blockId))},
+                                 {"name", headerName(blockId, title)}, {"detail", headerDetail(blockId)},
                                  {"progress", m_progress.value(blockId)}, {"rang", m_bells.contains(blockId)},
                                  {"focused", blockId == focusedBlock}});
         const QRectF inner = slot.adjusted(inset, top, -inset, -inset);
@@ -1443,6 +1601,8 @@ QVariantList Workspace::actions() const {
         {"pane.minimize_floating", QT_TR_NOOP("Minimize Floating Window"), "Ctrl+Alt+M"},
         {"pane.minimize_all_floating", QT_TR_NOOP("Minimize or Restore Floating Windows"), "Ctrl+Alt+Shift+Return"},
         {"sidebar.toggle", QT_TR_NOOP("Show or Hide Sessions"), "Ctrl+Shift+B"},
+        {"sidebar.activity", QT_TR_NOOP("Show Activity Only: Turn On or Off"), "Ctrl+Shift+."},
+        {"sidebar.filter", QT_TR_NOOP("Filter Tabs…"), "Ctrl+Alt+F"},
         {"focus.follows_mouse", QT_TR_NOOP("Focus Follows Mouse: Turn On or Off"), ""},
         {"session.mute", QT_TR_NOOP("Mute or Unmute Session Notifications"), ""},
         {"host.add", QT_TR_NOOP("Add Remote Host…"), ""},

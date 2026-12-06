@@ -50,6 +50,8 @@ Ctrl+Shift+P lists every action with its key, so you can search for one.
 | Ctrl+Shift+Down / Ctrl+Shift+Up | Next / previous session |
 | Ctrl+Shift+T / Ctrl+Shift+N | New tab / new session |
 | Ctrl+Shift+Z | Reopen the pane, tab, or session you just closed |
+| Ctrl+Alt+F | Filter the tabs in the session list |
+| Ctrl+Shift+. | Show only tabs with activity, or every tab |
 | Ctrl+Shift+B | Show or hide the session list |
 | Ctrl+Shift+C | Copy the selection |
 | Ctrl+Shift+V, Shift+Insert | Paste the clipboard |
@@ -68,12 +70,25 @@ When [irex](https://github.com/Unayung/irex)'s irex-push runs on the same
 machine, orex and irex share one list of muted sessions and panes. Ctrl+Shift+A lists every pane running an agent
 on every host, the ones that need you first; pick one to go there.
 
-The + at the end of the tab bar opens a tab, and the + on a machine's band
-in the session list starts a session there. Close a tab with its ×, a
-middle click, or its right-click menu; a closed pane, tab, or session can be
-brought back for a minute with Undo or Ctrl+Shift+Z. In the list, a tab with
-one pane, as an agent's tab usually is, is a single row with what the agent
-says it's doing underneath.
+The session list works like Rex's sidebar: each machine, its sessions as
+headings, and each session's tabs on one card, a row per tab with up to three
+of its panes' icons stacked. A session folds with its chevron, and orex
+remembers which are folded. The field at the bottom filters tabs by title
+(Ctrl+Alt+F), and the eye shows only tabs whose program reports a status
+(Ctrl+Shift+.).
+
+Tabs and pane headers are named the way Rex names them: a tab you or an agent
+labeled keeps its label; any other tab takes the running program and its
+directory, such as "Claude Code ~/code/storefront", or the question a blocked
+program asks. Turn off "Prefer generated titles" in Settings to see the
+titles shells set instead. Agents name sessions after their task through
+Rex's own session hook (`rex skill setup --session-naming`); orex shows the
+label the server holds.
+
+The + at the end of the tab bar opens a tab, the + on a session's heading
+opens one there, and New Session in a machine's ⋯ menu starts a session on
+it. Close a tab with its ×, a middle click, or its menu; a closed pane, tab,
+or session can be brought back for a minute with Undo or Ctrl+Shift+Z.
 
 The focused pane's header, or the one under the pointer, has buttons to split
 it right or down, float it, zoom it, and close it, as Rex's pane headers do.

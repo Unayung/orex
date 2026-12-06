@@ -65,6 +65,13 @@ class Workspace : public QObject {
     Q_PROPERTY(bool copyOnSelect READ copyOnSelect WRITE setCopyOnSelect NOTIFY settingsChanged)
     // For the settings panel: the other machines (key, label, endpoint,
     // connected, problem), and the muted sessions (key, label, host_label).
+    // Rex's "Prefer generated titles": name tabs and panes after the running
+    // program and its directory rather than the title a shell sets.
+    Q_PROPERTY(bool preferGeneratedTitles READ preferGeneratedTitles WRITE setPreferGeneratedTitles NOTIFY settingsChanged)
+    // The list's tab filter and its Activity view (only tabs whose program
+    // reports a status), as in Rex's sidebar.
+    Q_PROPERTY(QString sidebarFilter READ sidebarFilter WRITE setSidebarFilter NOTIFY sessionsChanged)
+    Q_PROPERTY(bool activityOnly READ activityOnly WRITE setActivityOnly NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList remoteHosts READ remoteHosts NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList mutedSessions READ mutedSessions NOTIFY sessionsChanged)
 
@@ -88,6 +95,12 @@ public:
     qreal fontSize() const { return m_fontSize; }
     bool desktopNotifications() const { return m_desktopNotifications; }
     void setDesktopNotifications(bool on);
+    bool preferGeneratedTitles() const { return m_preferGenerated; }
+    void setPreferGeneratedTitles(bool on);
+    QString sidebarFilter() const { return m_sidebarFilter; }
+    void setSidebarFilter(const QString &text);
+    bool activityOnly() const { return m_activityOnly; }
+    void setActivityOnly(bool on);
     bool copyOnSelect() const { return m_copyOnSelect; }
     void setCopyOnSelect(bool on);
     QVariantList remoteHosts() const;
@@ -128,6 +141,8 @@ public:
     Q_INVOKABLE void closeTab(const QString &sessionId, const QString &windowId);
     Q_INVOKABLE void closeSession(const QString &sessionId);
     Q_INVOKABLE void undoClose();
+    // Folds or unfolds a session's tabs in the list; orex remembers it.
+    Q_INVOKABLE void toggleCollapsed(const QString &hostKey, const QString &sessionId);
     // Gives every pane back to Rex, so other clients size them again.
     Q_INVOKABLE void shutdown();
 
@@ -215,6 +230,30 @@ private:
     // The host with that key, or the first one.
     Host *hostByKey(const QString &key) const;
     QColor quietLine() const;
+    // What each pane runs, for the titles Rex generates: the foreground
+    // process and its directory, and what the program reports (OSC 7501).
+    struct Program { QString process, cwd, app, msg; };
+    QHash<QString, Program> m_programs;
+    bool m_preferGenerated = true;
+    QString m_sidebarFilter;
+    bool m_activityOnly = false;
+    QSet<QString> m_collapsed;  // "host/session" keys
+    QString programName(const QString &blockId) const;
+    QString shortDir(const Host *host, const QString &blockId) const;
+    // A pane's title, Rex's way: program and directory, or the shell's title.
+    QString paneTitle(const Host *host, const QString &blockId) const;
+    // A tab's title: its own label if someone set one, else what a blocked
+    // program asks, else its focused pane's title.
+    QString tabTitle(const Host *host, const QJsonObject &window) const;
+    static bool hasDefaultLabel(const QJsonObject &window);
+    // The title in two parts: what to show plainly, and a directory to dim.
+    QStringList tabTitleParts(const Host *host, const QJsonObject &window) const;
+    // A pane's program, directory, title, or status changed: redraw names.
+    void programChanged(Host *host, const QString &blockId);
+    // A pane header's two parts: the program in bold, its directory dimmed;
+    // or the shell's title alone.
+    QString headerName(const QString &blockId, const QString &title) const;
+    QString headerDetail(const QString &blockId) const;
     static constexpr int kUndoSecs = 60;
     Host *m_undoHost = nullptr;  // where the newest undoable close happened
     void onEvent(Host *host, const QJsonObject &event);

@@ -8,6 +8,16 @@
         <file>icons/ui/zoom.svg</file>
         <file>icons/ui/close.svg</file>
         <file>icons/ui/session.svg</file>
+        <file>icons/ui/host.svg</file>
+        <file>icons/ui/terminal.svg</file>
+        <file>icons/ui/more.svg</file>
+        <file>icons/ui/chevron-down.svg</file>
+        <file>icons/ui/chevron-right.svg</file>
+        <file>icons/ui/search.svg</file>
+        <file>icons/ui/eye.svg</file>
+        <file>icons/ui/gear.svg</file>
+        <file>icons/ui/plus.svg</file>
+        <file>icons/ui/sidebar.svg</file>
         <file>icons/openai.svg</file>
         <file>icons/githubcopilot.svg</file>
         <file>icons/googlegemini.svg</file>

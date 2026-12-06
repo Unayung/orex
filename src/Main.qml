@@ -37,6 +37,13 @@ ApplicationWindow {
     Material.foreground: theme.foreground
     Material.roundedScale: theme.radius
 
+    function esc(t) { return (t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
+    // A title the way Rex shows one: the program, then its directory dimmed.
+    function titleMarkup(name, detail, raw) {
+        const dim = Qt.rgba(fg.r, fg.g, fg.b, 0.5).toString()
+        return (raw ? name : esc(name)) + ((detail ?? "").length > 0 ? " <font color=\"" + dim + "\">" + esc(detail) + "</font>" : "")
+    }
+
     // Actions that need a dialog or only change this window run here; the
     // rest go to the backend, which turns them into Rex API calls.
     function run(id) {
@@ -45,6 +52,8 @@ ApplicationWindow {
         else if (id === "activity") picker.show("activity")
         else if (id === "help") help.open()
         else if (id === "sidebar.toggle") sidebar.open = !sidebar.open
+        else if (id === "sidebar.activity") { sidebar.open = true; backend.activityOnly = !backend.activityOnly }
+        else if (id === "sidebar.filter") { sidebar.open = true; filterField.forceActiveFocus() }
         else if (id === "host.add") addHost.begin()
         else if (id === "settings") settingsPanel.open()
         else if (id === "undo.close") { undoToast.shown = false; backend.undoClose() }
@@ -171,279 +180,268 @@ ApplicationWindow {
                 }
             }
 
+            // The title row, as tall as the tab bar beside it.
             Item {
                 id: sidebarHeader
                 width: parent.width
                 height: window.topRow
-
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: window.listInset
-                    text: qsTr("Sessions")
-                    font.pixelSize: 11
-                    font.capitalization: Font.AllUppercase
-                    font.letterSpacing: 1
-                    opacity: 0.5
-                }
-                ToolButton {
-                    anchors.right: hideButton.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    implicitWidth: 28
-                    implicitHeight: 28
-                    // The plain gear from a symbol font, centered like ‹: the
-                    // color emoji sits on its own baseline and wouldn't line up.
-                    contentItem: Label {
-                        text: "\u2699"
-                        font.family: "Noto Sans Symbols"
-                        font.pixelSize: 16
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        color: theme.foreground
-                        opacity: 0.85
-                    }
-                    ToolTip.text: qsTr("Settings") + "  (Ctrl+,)"
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 400
-                    onClicked: settingsPanel.open()
-                }
-                ToolButton {
+                IconButton {
                     id: hideButton
                     anchors.right: parent.right
                     anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
-                    implicitWidth: 28
-                    implicitHeight: 28
-                    text: "‹"
-                    font.pixelSize: 18
-                    ToolTip.text: qsTr("Hide sessions") + "  (Ctrl+Shift+B)"
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 400
+                    glyph: "sidebar"
+                    tip: qsTr("Hide sidebar") + "  (Ctrl+Shift+B)"
                     onClicked: sidebar.open = false
                 }
             }
 
+            // Rex's sidebar: each host, its sessions as headings, and each
+            // session's tabs on one rounded card, a row per tab.
             ListView {
+                id: sessionList
                 anchors.fill: parent
                 anchors.topMargin: sidebarHeader.height
+                anchors.bottomMargin: sidebarFooter.height
                 visible: sidebar.open
+                clip: true
                 model: backend.sessions
-                // Sessions grouped by the machine they run on.
-                section.property: "host_label"
-                // Each machine's sessions start with a band of their own, so
-                // where one host ends and the next begins is plain.
-                section.delegate: Item {
-                    required property string section
+                boundsBehavior: Flickable.StopAtBounds
+                delegate: Item {
+                    id: row
+                    required property var modelData
+                    required property int index
+                    readonly property string kind: modelData.kind ?? "session"
+                    readonly property bool isHost: kind === "host"
+                    readonly property bool isSession: kind === "session"
+                    readonly property bool isTab: kind === "tab"
+                    readonly property bool placeholder: kind === "placeholder"
+                    readonly property bool current: modelData.session_id === backend.currentSession
+                                                    && modelData.host === backend.currentHost
+                    readonly property string status: modelData.status ?? ""
+                    readonly property color statusColor: status === "blocked" || status === "error" ? theme.red
+                                                       : status === "done" ? theme.green : Material.accent
                     width: ListView.view.width
-                    height: 42
+                    height: isHost ? (index === 0 ? 40 : 52) : isSession ? 32 : isTab ? 38 : 30
 
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 4
-                        height: 30
-                        // A tenth of the text color over the sidebar: it shows on
-                        // near-black themes, where lighter() has nothing to scale.
-                        readonly property color fg: Qt.color(theme.foreground)
-                        // Neutral on purpose: the accent means "selected" in this
-                        // list, and a machine heading isn't something you select.
-                        color: "transparent"
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter
+                    HoverHandler { id: hover }
+
+                    // A host: its icon, its name, and its menu.
+                    Item {
+                        visible: row.isHost
+                        anchors.fill: parent
+                        Image {
+                            id: hostIcon
                             x: window.listInset
-                            width: parent.width - 48
-                            elide: Text.ElideRight
-                            text: parent.parent.section
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            font.capitalization: Font.AllUppercase
-                            font.letterSpacing: 1.1
-                            color: theme.foreground
-                            opacity: 0.5
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 10
+                            source: "qrc:/icons/ui/host.svg"
+                            width: 16; height: 16
+                            sourceSize: Qt.size(32, 32)
                         }
-                        // A new session on this machine.
-                        ToolButton {
-                            readonly property string hostKey: backend.sessions.find(r => r.host_label === parent.parent.section)?.host ?? ""
+                        Label {
+                            anchors.left: hostIcon.right
+                            anchors.leftMargin: 8
+                            anchors.right: hostMore.left
+                            anchors.verticalCenter: hostIcon.verticalCenter
+                            elide: Text.ElideRight
+                            text: row.modelData.host_label ?? ""
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
+                        IconButton {
+                            id: hostMore
+                            anchors.right: parent.right
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: hostIcon.verticalCenter
+                            glyph: "more"
+                            tip: qsTr("Host")
+                            onClicked: {
+                                hostMenu.hostKey = row.modelData.host
+                                hostMenu.popup(hostMore, 0, hostMore.height)
+                            }
+                        }
+                    }
+
+                    // A session: a quiet heading with + for a tab and a fold.
+                    Item {
+                        visible: row.isSession
+                        anchors.fill: parent
+                        Label {
+                            anchors.left: parent.left
+                            anchors.leftMargin: window.listInset
+                            anchors.right: sessionButtons.left
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                            text: (row.modelData.muted ? "🔕 " : "") + (row.modelData.label ?? "")
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: row.current ? Material.accent : theme.foreground
+                            opacity: row.current ? 0.95 : 0.55
+                        }
+                        Row {
+                            id: sessionButtons
                             anchors.right: parent.right
                             anchors.rightMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
-                            implicitWidth: 28
-                            implicitHeight: 28
-                            text: "+"
-                            font.pixelSize: 17
-                            opacity: hovered ? 1 : 0.6
-                            ToolTip.text: qsTr("New session on %1").arg(parent.parent.section) + "  (Ctrl+Shift+N)"
-                            ToolTip.visible: hovered
-                            ToolTip.delay: 400
-                            onClicked: backend.newSession(hostKey)
+                            spacing: 0
+                            // Folded, the session still says if a tab needs you.
+                            Rectangle {
+                                visible: (row.modelData.collapsed ?? false) && row.status.length > 0 && row.status !== "idle"
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 7; height: 7; radius: 3.5
+                                color: row.statusColor
+                            }
+                            IconButton {
+                                glyph: "plus"
+                                tip: qsTr("New tab in %1").arg(row.modelData.label ?? "")
+                                onClicked: backend.newTab(row.modelData.session_id)
+                            }
+                            IconButton {
+                                glyph: row.modelData.collapsed ? "chevron-right" : "chevron-down"
+                                tip: row.modelData.collapsed ? qsTr("Show tabs") : qsTr("Hide tabs")
+                                onClicked: backend.toggleCollapsed(row.modelData.host, row.modelData.session_id)
+                            }
                         }
                     }
-                }
-                // Machine (the band above), then workspace, tab, and pane, each
-                // set further in, with a guide line down each level it's under.
-                delegate: Rectangle {
-                    id: row
-                    required property var modelData
-                    readonly property string kind: modelData.kind ?? "session"
-                    readonly property bool isPane: kind === "pane"
-                    readonly property bool isTab: kind === "tab"
-                    readonly property bool isSession: kind === "session"
-                    readonly property bool placeholder: kind === "placeholder"
-                    // 1 workspace, 2 tab or a pane right under its workspace, 3 a pane under a tab.
-                    readonly property int depth: isPane ? (modelData.depth ?? 2) : isTab ? 2 : 1
-                    readonly property real indent: window.listInset + (depth - 1) * 16
-                    readonly property bool current: modelData.session_id === backend.currentSession
-                                                    && modelData.host === backend.currentHost
-                    readonly property bool hasSubtitle: (isSession || isTab) && (modelData.subtitle ?? "").length > 0
-                    readonly property bool inFront: (isTab || isPane) && current && (modelData.focused ?? false)
-                    width: ListView.view.width
-                    height: isSession ? (hasSubtitle ? 46 : 34) : (hasSubtitle ? 38 : 26)
-                    // The selected session is tinted with the accent, which no
-                    // machine heading uses, so the two never look alike.
-                    readonly property color accentTint: Qt.tint(sidebar.color, Qt.rgba(Material.accent.r, Material.accent.g,
-                                                                                         Material.accent.b, 0.22))
-                    color: "transparent"
 
-                    // Selected or pointed at: a rounded pill, inset from the edges.
-                    Rectangle {
+                    // A tab: part of its session's card, rounded at the ends.
+                    Item {
+                        visible: row.isTab
                         anchors.fill: parent
                         anchors.leftMargin: 6
                         anchors.rightMargin: 6
-                        anchors.topMargin: 1
-                        anchors.bottomMargin: 1
-                        radius: 8
-                        color: row.current && row.isSession ? row.accentTint
-                             : hover.hovered && !row.placeholder ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06) : "transparent"
-                    }
-                    // The tab or pane in front, in the session on screen.
-                    Rectangle {
-                        x: row.indent - 7
-                        y: (row.isTab && row.hasSubtitle ? 13 : row.height / 2) - height / 2
-                        width: 3
-                        height: 12
-                        radius: 1.5
-                        color: Material.accent
-                        visible: row.inFront
-                    }
-
-                    // Guide lines for the levels this row sits under.
-                    Repeater {
-                        model: row.depth - 1
+                        clip: true
                         Rectangle {
-                            required property int index
-                            x: 20 + index * 16
-                            width: 1
-                            height: row.height
-                            color: theme.foreground
-                            opacity: 0.15
-                        }
-                    }
-
-                    // A program's status from OSC 7501, such as Claude Code
-                    // working or waiting on you. Working breathes in the accent,
-                    // blocked is a ringed red that waits for you, done is a
-                    // still green. Every row keeps it in the same column on the
-                    // right, left of the session's bell.
-                    Rectangle {
-                        id: dot
-                        readonly property string status: row.modelData.status ?? ""
-                        visible: status.length > 0 && status !== "idle"
-                        width: status === "blocked" ? 9 : 7
-                        height: width
-                        radius: width / 2
-                        x: row.width - 20 - width / 2
-                        y: row.hasSubtitle || row.isSession ? (row.isSession ? 15 : 13) - height / 2 : (row.height - height) / 2
-                        color: status === "blocked" ? theme.red : status === "done" ? theme.green : Material.accent
-                        border.width: status === "blocked" ? 2 : 0
-                        border.color: Qt.lighter(theme.red, 1.5)
-                        SequentialAnimation on opacity {
-                            running: dot.visible && dot.status === "working"
-                            loops: Animation.Infinite
-                            NumberAnimation { to: 0.25; duration: 700; easing.type: Easing.InOutSine }
-                            NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
-                            onRunningChanged: if (!running) dot.opacity = 1
-                        }
-                    }
-
-                    // The coding agent in the pane, such as Claude Code or Hermes.
-                    Image {
-                        id: agentIcon
-                        readonly property string url: row.modelData.icon ?? ""
-                        visible: url.length > 0
-                        source: url
-                        width: 14
-                        height: 14
-                        sourceSize: Qt.size(28, 28)
-                        smooth: true
-                        x: row.indent + (row.isPane ? 4 : 0)
-                        y: row.hasSubtitle || row.isSession ? (row.isSession ? 15 : 13) - height / 2 : (row.height - height) / 2
-                    }
-
-                    Column {
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: row.indent + (row.isPane ? 4 : 0) + (agentIcon.visible ? 19 : 0)
-                        width: parent.width - x - 52 // clear of the status column and the bell
-                        spacing: 1
-                        Label {
+                            readonly property bool first: row.modelData.first ?? true
+                            readonly property bool last: row.modelData.last ?? true
                             width: parent.width
-                            elide: Text.ElideRight
-                            text: row.modelData.label
-                            color: theme.foreground
-                            font.italic: row.placeholder
-                            font.pixelSize: row.isSession ? 14 : 12
-                            font.weight: row.isSession ? (row.current ? Font.Bold : Font.DemiBold)
-                                                       : (row.inFront ? Font.Bold : Font.Normal)
-                            opacity: row.placeholder ? 0.4
-                                   : row.isSession ? (row.current ? 1 : 0.75)
-                                   : row.inFront ? 0.95 : 0.6
+                            y: first ? 0 : -12
+                            height: parent.height + (first ? 0 : 12) + (last ? 0 : 12)
+                            radius: 10
+                            color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, window.lightTheme ? 0.05 : 0.045)
                         }
-                        Label {
-                            visible: row.hasSubtitle
-                            width: parent.width
+                        // The tab on screen, or under the pointer.
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 3
+                            radius: 8
+                            color: row.modelData.focused ? Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.2)
+                                 : hover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06) : "transparent"
+                        }
+                        // The tab's panes, as up to three stacked icons, badged
+                        // with its most urgent status.
+                        Item {
+                            id: stack
+                            readonly property var icons: row.modelData.icons ?? []
+                            x: window.listInset - 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.verticalCenterOffset: 1
+                            width: 20; height: 20
+                            Repeater {
+                                model: Math.max(0, Math.min(stack.icons.length, 3) - 1)
+                                Rectangle {
+                                    required property int index
+                                    x: 2 + index; y: -3 - index * 2.5
+                                    width: 20 - 4 - index * 2; height: 6
+                                    radius: 3
+                                    color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.18 - index * 0.06)
+                                }
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 6
+                                color: Qt.tint(window.chrome, Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.1))
+                                Image {
+                                    readonly property string url: stack.icons.length > 0 ? stack.icons[0] : ""
+                                    anchors.centerIn: parent
+                                    source: url.length > 0 ? url : "qrc:/icons/ui/terminal.svg"
+                                    width: url.length > 0 ? 14 : 16
+                                    height: width
+                                    sourceSize: Qt.size(32, 32)
+                                }
+                            }
+                            Rectangle {
+                                id: listBadge
+                                visible: row.status.length > 0 && row.status !== "idle"
+                                x: parent.width - width + 3; y: -3
+                                width: 9; height: 9; radius: 4.5
+                                color: row.statusColor
+                                border.width: 1.5
+                                border.color: window.chrome
+                                SequentialAnimation on opacity {
+                                    running: listBadge.visible && row.status === "working"
+                                    loops: Animation.Infinite
+                                    NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
+                                    NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+                                    onRunningChanged: if (!running) listBadge.opacity = 1
+                                }
+                            }
+                        }
+                        // Program and directory, the directory dimmed, as Rex
+                        // names a tab nobody named; a blocked program's question.
+                        Text {
+                            anchors.left: stack.right
+                            anchors.leftMargin: 10
+                            anchors.right: tabMore.visible ? tabMore.left : parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideRight
-                            text: row.modelData.subtitle ?? ""
+                            textFormat: Text.StyledText
+                            font.pixelSize: 13
+                            font.weight: row.modelData.focused ? Font.DemiBold : Font.Normal
                             color: theme.foreground
-                            font.pixelSize: row.isTab ? 11 : 11
-                            opacity: row.isTab ? 0.45 : 0.5
+                            text: (row.modelData.rang ? "🔔 " : "") + window.titleMarkup(row.modelData.name ?? row.modelData.title, row.modelData.detail)
+                        }
+                        IconButton {
+                            id: tabMore
+                            visible: hover.hovered || (row.modelData.focused ?? false)
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            glyph: "more"
+                            tip: qsTr("Tab")
+                            onClicked: {
+                                listMenu.sessionId = row.modelData.session_id
+                                listMenu.windowId = row.modelData.window_id
+                                listMenu.label = row.modelData.label ?? ""
+                                listMenu.popup(tabMore, 0, tabMore.height)
+                            }
+                        }
+                        // Between tabs, a hairline that starts at the titles.
+                        Rectangle {
+                            visible: !(row.modelData.last ?? true)
+                            anchors.bottom: parent.bottom
+                            x: stack.x + stack.width + 10
+                            width: parent.width - x
+                            height: 1
+                            color: window.hairline
                         }
                     }
-                    // Notifications for this session: a muted bell stays in
-                    // view; the plain one shows on hover, to mute with a click.
+
                     Label {
-                        id: bell
-                        readonly property bool muted: row.modelData.muted ?? false
-                        visible: row.isSession && (muted || hover.hovered)
-                        anchors.right: parent.right
-                        anchors.rightMargin: 32 // just left of the status column
-                        // Centered on the status dot's line, in a box exactly
-                        // the emoji's size: the emoji font's own line height
-                        // would otherwise push it off the dot.
-                        anchors.verticalCenter: dot.verticalCenter
-                        anchors.verticalCenterOffset: 1 // the emoji sits high in its box
-                        height: 13
-                        verticalAlignment: Text.AlignVCenter
-                        text: muted ? "🔕" : "🔔"
-                        font.family: "Noto Color Emoji"
+                        visible: row.placeholder
+                        x: window.listInset
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: row.modelData.label ?? ""
+                        font.italic: true
                         font.pixelSize: 12
-                        opacity: muted ? 0.85 : (bellHover.hovered ? 0.9 : 0.35)
-                        HoverHandler { id: bellHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: backend.toggleMute(row.modelData.host, row.modelData.session_id) }
-                        ToolTip.visible: bellHover.hovered
-                        ToolTip.text: muted ? qsTr("Notifications muted. Click to turn them on.") : qsTr("Mute notifications")
-                        ToolTip.delay: 400
+                        opacity: 0.45
                     }
 
-                    HoverHandler { id: hover }
-                    ToolTip.visible: hover.hovered && (row.modelData.detail ?? row.modelData.label ?? "").length > 0
-                                     && !row.isSession
-                    ToolTip.text: row.modelData.detail ?? row.modelData.label ?? ""
-                    ToolTip.delay: 600
+                    ToolTip.visible: hover.hovered && row.isTab && (row.modelData.title ?? "").length > 28
+                    ToolTip.text: row.modelData.title ?? ""
+                    ToolTip.delay: 700
                     TapHandler {
-                        enabled: !row.placeholder
-                        // A click on the bell only mutes; it doesn't switch sessions.
-                        onTapped: bellHover.hovered ? undefined : row.isPane ? backend.focusPane(row.modelData.session_id, row.modelData.block_id)
-                                : row.isTab ? backend.focusTab(row.modelData.session_id, row.modelData.window_id)
-                                : backend.selectSession(row.modelData.session_id)
+                        enabled: row.isTab || row.isSession
+                        onTapped: row.isTab ? backend.focusTab(row.modelData.session_id, row.modelData.window_id)
+                                            : backend.selectSession(row.modelData.session_id)
+                    }
+                    TapHandler {
+                        enabled: row.isTab
+                        acceptedButtons: Qt.MiddleButton
+                        onTapped: backend.closeTab(row.modelData.session_id, row.modelData.window_id)
                     }
                     TapHandler {
                         id: rightTap
@@ -453,9 +451,74 @@ ApplicationWindow {
                             listMenu.sessionId = row.modelData.session_id
                             listMenu.windowId = row.isTab ? row.modelData.window_id : ""
                             listMenu.label = row.modelData.label ?? ""
+                            listMenu.host = row.modelData.host ?? ""
                             // Where the click was: Wayland gives no global cursor position.
                             listMenu.popup(row, rightTap.point.position.x, rightTap.point.position.y)
                         }
+                    }
+                }
+            }
+
+            // Settings, the tab filter, and the Activity view, along the
+            // bottom as in Rex's sidebar.
+            Item {
+                id: sidebarFooter
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 48
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 6
+                    spacing: 4
+                    IconButton {
+                        glyph: "gear"
+                        tip: qsTr("Settings") + "  (Ctrl+,)"
+                        onClicked: settingsPanel.open()
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        radius: 15
+                        color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06)
+                        border.color: filterField.activeFocus ? Material.accent : "transparent"
+                        Image {
+                            id: searchIcon
+                            x: 9
+                            anchors.verticalCenter: parent.verticalCenter
+                            source: "qrc:/icons/ui/search.svg"
+                            width: 14; height: 14
+                            sourceSize: Qt.size(28, 28)
+                            opacity: 0.7
+                        }
+                        TextInput {
+                            id: filterField
+                            anchors.left: searchIcon.right
+                            anchors.leftMargin: 6
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: theme.foreground
+                            selectionColor: Material.accent
+                            font.pixelSize: 12
+                            clip: true
+                            text: backend.sidebarFilter
+                            onTextEdited: backend.sidebarFilter = text
+                            Keys.onEscapePressed: { backend.sidebarFilter = ""; text = ""; focus = false }
+                            Label {
+                                visible: filterField.text.length === 0
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("Filter tabs")
+                                font.pixelSize: 12
+                                opacity: 0.45
+                            }
+                        }
+                    }
+                    IconButton {
+                        glyph: "eye"
+                        checked: backend.activityOnly
+                        tip: (backend.activityOnly ? qsTr("Show every tab") : qsTr("Show activity only")) + "  (Ctrl+Shift+.)"
+                        onClicked: backend.activityOnly = !backend.activityOnly
                     }
                 }
             }
@@ -578,9 +641,10 @@ ApplicationWindow {
                                                     }
                                                 }
                                             }
-                                            Label {
+                                            Text {
                                                 Layout.fillWidth: true
-                                                text: pill.modelData.label
+                                                textFormat: Text.StyledText
+                                                text: window.titleMarkup(pill.modelData.name ?? pill.modelData.label, pill.modelData.detail)
                                                 elide: Text.ElideRight
                                                 font.pixelSize: 13
                                                 color: theme.foreground
@@ -837,9 +901,9 @@ ApplicationWindow {
                                 width: Math.min(bar.draggable ? parent.width / 2 - x - 16 : parent.width - x - 8,
                                                 bar.showActions ? actions.x - x - 8 : parent.width)
                                 elide: Text.ElideRight
-                                text: (bar.modelData.rang ? "🔔 " : "") + (bar.modelData.title ?? "")
+                                textFormat: Text.StyledText
+                                text: (bar.modelData.rang ? "🔔 " : "") + window.titleMarkup("<b>" + window.esc(bar.modelData.name || bar.modelData.title || "") + "</b>", bar.modelData.detail, true)
                                 font.pixelSize: 13
-                                font.weight: (bar.modelData.focused ?? false) ? Font.DemiBold : Font.Normal
                                 color: theme.foreground
                                 opacity: (bar.modelData.focused ?? false) ? 0.95 : 0.6
                             }
@@ -1403,12 +1467,50 @@ ApplicationWindow {
         }
     }
 
+    // A small round button holding one of the ui icons.
+    component IconButton: ToolButton {
+        property string glyph
+        property string tip
+        implicitWidth: 28
+        implicitHeight: 28
+        padding: 0
+        contentItem: Item {
+            Image {
+                anchors.centerIn: parent
+                source: "qrc:/icons/ui/" + parent.parent.glyph + ".svg"
+                width: 16; height: 16
+                sourceSize: Qt.size(32, 32)
+                opacity: parent.parent.hovered || parent.parent.checked ? 1 : 0.75
+            }
+        }
+        background: Rectangle {
+            radius: 14
+            color: parent.checked ? Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.22)
+                 : parent.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.08) : "transparent"
+        }
+        ToolTip.text: tip
+        ToolTip.visible: hovered && tip.length > 0
+        ToolTip.delay: 400
+    }
+
+    // A host's menu in the list.
+    Menu {
+        id: hostMenu
+        property string hostKey
+        background: listMenu.background
+        MenuItem {
+            text: qsTr("New Session") + "  (Ctrl+Shift+N)"
+            onTriggered: backend.newSession(hostMenu.hostKey)
+        }
+    }
+
     // Right-click menu for a session or tab in the list or the tab bar.
     Menu {
         id: listMenu
         property string sessionId
         property string windowId
         property string label
+        property string host
         background: Rectangle {
             implicitWidth: 200
             color: Qt.lighter(theme.background, 1.6)
@@ -1601,6 +1703,15 @@ ApplicationWindow {
                             text: qsTr("Session list width")
                             note: qsTr("You can also drag the list's right edge.")
                             Stepper { from: 160; to: 520; step: 10; value: sidebar.openWidth; onMoved: v => sidebar.openWidth = v }
+                        }
+                    }
+
+                    Group {
+                        title: qsTr("Titles")
+                        SettingRow {
+                            text: qsTr("Prefer generated titles")
+                            note: qsTr("Show the running program and its directory instead of titles that shells set.")
+                            Switch { checked: backend.preferGeneratedTitles; onToggled: backend.preferGeneratedTitles = checked }
                         }
                     }
 
