@@ -2,6 +2,12 @@
     <qresource prefix="/">
         <file>Main.qml</file>
         <file>icons/claude.svg</file>
+        <file>icons/ui/split-right.svg</file>
+        <file>icons/ui/split-down.svg</file>
+        <file>icons/ui/float.svg</file>
+        <file>icons/ui/zoom.svg</file>
+        <file>icons/ui/close.svg</file>
+        <file>icons/ui/session.svg</file>
         <file>icons/openai.svg</file>
         <file>icons/githubcopilot.svg</file>
         <file>icons/googlegemini.svg</file>

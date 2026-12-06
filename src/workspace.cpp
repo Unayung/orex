@@ -27,17 +27,17 @@
 
 // Space between split panes. Edges against the window or a floating frame
 // get none, so the panes still use the whole area.
-static constexpr qreal kGap = 6;
+static constexpr qreal kGap = 8;  // Main.qml's gutter
 // Each pane's border, inside its slot, and the space between the border
 // and the text.
 static constexpr qreal kBorder = 1;
-static constexpr qreal kPadding = 4;
+static constexpr qreal kPadding = 8;
 // The title bar at the top of every pane: the agent's icon and the title its
 // program set. It also leaves room for the drag handle on the top edge.
-static constexpr qreal kHeader = 22;
+static constexpr qreal kHeader = 32;
 // A floating layer's border, and the title bar it's dragged by.
-static constexpr qreal kFrame = 4;
-static constexpr qreal kTitleBar = 22;
+static constexpr qreal kFrame = 6;
+static constexpr qreal kTitleBar = 30;
 
 // Snaps a rect's edges to whole pixels. A terminal drawn at a fractional
 // position is resampled when it's composited, which blurs every glyph.
@@ -117,6 +117,8 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
             if (pane.terminal)
                 pane.terminal->setSelectionColor(QColor(m_theme->surface()));
         }
+        for (auto it = m_panes.cbegin(); it != m_panes.cend(); ++it)
+            styleBorder(it.key());
     });
 }
 
@@ -447,6 +449,7 @@ void Workspace::fetchAgent(Host *host, const QString &sessionId, const QString &
         m_agents.insert(blockId, agent);
         rebuildSessions();
         updatePaneSlot(blockId, "icon", agentIcon(agent));
+        emit viewChanged();  // the tab bar shows the agent too
     });
 }
 
@@ -543,16 +546,20 @@ QVariantList Workspace::windows() const {
     for (const QJsonValue &w : m_view.value("windows").toArray()) {
         const QJsonObject window = w.toObject();
         // The tab shows its most urgent pane: blocked, then working, then done.
-        QString status;
+        QString status, agent;
         for (const QJsonValue &l : window.value("layers").toArray())
             for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
-                const QString s = m_programStatus.value(b.toObject().value("block_id").toString());
+                const QString blockId = b.toObject().value("block_id").toString();
+                if (agent.isEmpty())
+                    agent = m_agents.value(blockId);  // the first agent names the tab's icon
+                const QString s = m_programStatus.value(blockId);
                 const auto rank = [](const QString &x) { return x == "blocked" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
                 if (rank(s) > rank(status))
                     status = s;
             }
         list.append(QVariantMap{{"window_id", window.value("window_id").toString()},
-                                {"label", window.value("label").toString()}, {"status", status}});
+                                {"label", window.value("label").toString()}, {"status", status},
+                                {"icon", agentIcon(agent)}});
     }
     return list;
 }
@@ -1081,7 +1088,8 @@ void Workspace::layoutPanes() {
         if (pane.border) {
             pane.border->setPosition(slot.topLeft());
             pane.border->setSize(slot.size());
-            pane.border->setZ(place.z + 0.5);
+            // Under the terminal: the border is the pane's card, filled.
+            pane.border->setZ(place.z - 0.1);
             pane.border->setVisible(true);
             styleBorder(blockId);
         }
@@ -1250,12 +1258,21 @@ void Workspace::setFontSize(qreal points) {
     emit fontSizeChanged();
 }
 
+// A hairline that shows on dark and light themes alike: a tenth of the text
+// color, the way Rex draws its pane cards.
+QColor Workspace::quietLine() const {
+    QColor c(m_theme->foreground());
+    c.setAlphaF(0.12);
+    return c;
+}
+
 void Workspace::styleBorder(const QString &blockId) {
     const Pane pane = m_panes.value(blockId);
     if (!pane.border)
         return;
     const QString status = m_programStatus.value(blockId);
     const bool focused = blockId == focusedBlock() && m_paneSlots.size() > 1;
+    pane.border->setFill(QColor(m_theme->background()));
     if (status == "blocked")
         pane.border->setStyle(QColor(m_theme->red()), 2, false);
     else if (status == "working")
@@ -1264,7 +1281,7 @@ void Workspace::styleBorder(const QString &blockId) {
         pane.border->setStyle(QColor(m_theme->green()), focused ? 2 : 1, false);
     else
         // The focused pane stands out once there's more than one to tell apart.
-        pane.border->setStyle(focused ? QColor(m_theme->accent()) : QColor(m_theme->surface()).lighter(160), 1, false);
+        pane.border->setStyle(focused ? QColor(m_theme->accent()) : quietLine(), 1, false);
 }
 
 void Workspace::programStatusChanged(Host *host, const QString &blockId, const QString &before, const QString &now) {

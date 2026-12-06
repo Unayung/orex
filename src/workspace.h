@@ -6,6 +6,7 @@
 // Terminals are made here rather than in QML, so a layout change moves and
 // resizes them instead of tearing down their streams.
 
+#include <QColor>
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QSet>
@@ -213,6 +214,7 @@ private:
     Host *hostOf(const QString &sessionId) const;
     // The host with that key, or the first one.
     Host *hostByKey(const QString &key) const;
+    QColor quietLine() const;
     static constexpr int kUndoSecs = 60;
     Host *m_undoHost = nullptr;  // where the newest undoable close happened
     void onEvent(Host *host, const QJsonObject &event);

@@ -11,12 +11,27 @@ ApplicationWindow {
     visible: true
     // Where you are, for the window list: session, then tab.
     title: {
-        const session = backend.sessions.find(r => r.kind === "session" && r.session_id === backend.currentSession)?.label ?? ""
+        const session = sessionRow?.label ?? ""
         const tab = backend.windows.find(w => w.window_id === backend.activeWindow)?.label ?? ""
         return [tab, session, "orex"].filter(x => x.length > 0).join(" · ")
     }
-    color: theme.background
-    Material.theme: Material.Dark
+    // Behind the panes, the tab bar, and the list: a step darker than the
+    // panes' own background, so each pane reads as a card, as in Rex.
+    readonly property color fg: Qt.color(theme.foreground)
+    readonly property bool lightTheme: Qt.color(theme.background).hslLightness > 0.5
+    readonly property color chrome: Qt.darker(theme.background, lightTheme ? 1.06 : 1.45)
+    readonly property color hairline: Qt.rgba(fg.r, fg.g, fg.b, 0.12)
+    // One measure lines everything up: the space around and between panes
+    // (Workspace's kGap matches), the tab track's inset, and the height both
+    // top rows share, so the list's header and the tab bar sit on one line.
+    readonly property int gutter: 8
+    readonly property int topRow: 48
+    // Text in the list starts here; each level under it 16 further in.
+    readonly property int listInset: 14
+    readonly property var sessionRow: backend.sessions.find(r => r.kind === "session" && r.session_id === backend.currentSession
+                                                             && r.host === backend.currentHost) ?? null
+    color: chrome
+    Material.theme: lightTheme ? Material.Light : Material.Dark
     Material.accent: theme.accent
     Material.background: theme.background
     Material.foreground: theme.foreground
@@ -120,7 +135,7 @@ ApplicationWindow {
             visible: open
             Layout.preferredWidth: open ? openWidth : 0
             Layout.fillHeight: true
-            color: Qt.darker(theme.background, 1.25)
+            color: window.chrome
             clip: true
 
             Settings {
@@ -159,11 +174,11 @@ ApplicationWindow {
             Item {
                 id: sidebarHeader
                 width: parent.width
-                height: 32
+                height: window.topRow
 
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
-                    x: 14
+                    x: window.listInset
                     text: qsTr("Sessions")
                     font.pixelSize: 11
                     font.capitalization: Font.AllUppercase
@@ -194,6 +209,7 @@ ApplicationWindow {
                 ToolButton {
                     id: hideButton
                     anchors.right: parent.right
+                    anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
                     implicitWidth: 28
                     implicitHeight: 28
@@ -231,28 +247,28 @@ ApplicationWindow {
                         readonly property color fg: Qt.color(theme.foreground)
                         // Neutral on purpose: the accent means "selected" in this
                         // list, and a machine heading isn't something you select.
-                        color: Qt.tint(sidebar.color, Qt.rgba(fg.r, fg.g, fg.b, 0.12))
+                        color: "transparent"
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
-                            x: 14
+                            x: window.listInset
                             width: parent.width - 48
                             elide: Text.ElideRight
                             text: parent.parent.section
-                            font.pixelSize: 13
-                            font.bold: true
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
                             font.capitalization: Font.AllUppercase
-                            font.letterSpacing: 1.2
+                            font.letterSpacing: 1.1
                             color: theme.foreground
-                            opacity: 0.85
+                            opacity: 0.5
                         }
                         // A new session on this machine.
                         ToolButton {
                             readonly property string hostKey: backend.sessions.find(r => r.host_label === parent.parent.section)?.host ?? ""
                             anchors.right: parent.right
-                            anchors.rightMargin: 4
+                            anchors.rightMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
-                            implicitWidth: 26
-                            implicitHeight: 26
+                            implicitWidth: 28
+                            implicitHeight: 28
                             text: "+"
                             font.pixelSize: 17
                             opacity: hovered ? 1 : 0.6
@@ -275,7 +291,7 @@ ApplicationWindow {
                     readonly property bool placeholder: kind === "placeholder"
                     // 1 workspace, 2 tab or a pane right under its workspace, 3 a pane under a tab.
                     readonly property int depth: isPane ? (modelData.depth ?? 2) : isTab ? 2 : 1
-                    readonly property real indent: 14 + (depth - 1) * 16
+                    readonly property real indent: window.listInset + (depth - 1) * 16
                     readonly property bool current: modelData.session_id === backend.currentSession
                                                     && modelData.host === backend.currentHost
                     readonly property bool hasSubtitle: (isSession || isTab) && (modelData.subtitle ?? "").length > 0
@@ -286,14 +302,18 @@ ApplicationWindow {
                     // machine heading uses, so the two never look alike.
                     readonly property color accentTint: Qt.tint(sidebar.color, Qt.rgba(Material.accent.r, Material.accent.g,
                                                                                          Material.accent.b, 0.22))
-                    color: current && isSession ? accentTint
-                         : (hover.hovered && !placeholder ? Qt.lighter(theme.background, 1.3) : "transparent")
+                    color: "transparent"
 
+                    // Selected or pointed at: a rounded pill, inset from the edges.
                     Rectangle {
-                        width: 3
-                        height: parent.height
-                        color: Material.accent
-                        visible: row.current && row.isSession
+                        anchors.fill: parent
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        anchors.topMargin: 1
+                        anchors.bottomMargin: 1
+                        radius: 8
+                        color: row.current && row.isSession ? row.accentTint
+                             : hover.hovered && !row.placeholder ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06) : "transparent"
                     }
                     // The tab or pane in front, in the session on screen.
                     Rectangle {
@@ -331,7 +351,7 @@ ApplicationWindow {
                         width: status === "blocked" ? 9 : 7
                         height: width
                         radius: width / 2
-                        x: row.width - 34 - width / 2
+                        x: row.width - 20 - width / 2
                         y: row.hasSubtitle || row.isSession ? (row.isSession ? 15 : 13) - height / 2 : (row.height - height) / 2
                         color: status === "blocked" ? theme.red : status === "done" ? theme.green : Material.accent
                         border.width: status === "blocked" ? 2 : 0
@@ -362,7 +382,7 @@ ApplicationWindow {
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         x: row.indent + (row.isPane ? 4 : 0) + (agentIcon.visible ? 19 : 0)
-                        width: parent.width - x - 44 // clear of the status column and the bell
+                        width: parent.width - x - 52 // clear of the status column and the bell
                         spacing: 1
                         Label {
                             width: parent.width
@@ -383,7 +403,7 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             text: row.modelData.subtitle ?? ""
                             color: theme.foreground
-                            font.pixelSize: row.isTab ? 10.5 : 11
+                            font.pixelSize: row.isTab ? 11 : 11
                             opacity: row.isTab ? 0.45 : 0.5
                         }
                     }
@@ -394,7 +414,7 @@ ApplicationWindow {
                         readonly property bool muted: row.modelData.muted ?? false
                         visible: row.isSession && (muted || hover.hovered)
                         anchors.right: parent.right
-                        anchors.rightMargin: 8
+                        anchors.rightMargin: 32 // just left of the status column
                         // Centered on the status dot's line, in a box exactly
                         // the emoji's size: the emoji font's own line height
                         // would otherwise push it off the dot.
@@ -446,118 +466,195 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
 
-            // The session's tabs, then + for a new one. Always there while a
-            // session is open, so a new tab is a click away.
-            Rectangle {
+            // The session's tabs as pills in a track, then + for a new one, as
+            // Rex lays them out. Always there while a session is open.
+            Item {
+                id: topBar
                 Layout.fillWidth: true
-                implicitHeight: tabs.implicitHeight
+                implicitHeight: window.topRow
                 visible: backend.currentSession.length > 0
-                color: Qt.darker(theme.background, 1.1)
 
                 RowLayout {
                     anchors.fill: parent
-                    spacing: 0
+                    // The track's left edge lines up with the panes' cards.
+                    anchors.leftMargin: window.gutter
+                    anchors.rightMargin: window.gutter
+                    spacing: window.gutter
 
-                    TabBar {
-                        id: tabs
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: contentWidth
-                        background: null
-                        // The server says which tab is active. A Binding survives the
-                        // click that TabBar handles itself, so the server's answer
-                        // still moves the highlight.
-                        Binding on currentIndex {
-                            value: backend.windows.findIndex(w => w.window_id === backend.activeWindow)
-                            restoreMode: Binding.RestoreNone
+                    // With the list hidden: the session on screen and its machine.
+                    Row {
+                        visible: !sidebar.open
+                        spacing: 8
+                        Layout.leftMargin: 24 // clear of the tab that brings the list back
+                        Image {
+                            anchors.verticalCenter: parent.verticalCenter
+                            source: "qrc:/icons/ui/session.svg"
+                            width: 16; height: 16
+                            sourceSize: Qt.size(32, 32)
                         }
-                        Repeater {
-                            model: backend.windows
-                            TabButton {
-                                id: tab
-                                required property var modelData
-                                readonly property string status: modelData.status ?? ""
-                                readonly property bool active: modelData.window_id === backend.activeWindow
-                                width: Math.min(240, implicitWidth)
-                                leftPadding: 14
-                                rightPadding: 6
-                                onClicked: backend.selectWindow(modelData.window_id)
-                                HoverHandler { id: tabHoverArea }
-                                contentItem: RowLayout {
-                                    spacing: 6
-                                    // The tab's most urgent pane, so a tab you aren't
-                                    // on can still say it needs you.
-                                    Rectangle {
-                                        visible: tab.status.length > 0 && tab.status !== "idle"
-                                        Layout.preferredWidth: tab.status === "blocked" ? 9 : 7
-                                        Layout.preferredHeight: Layout.preferredWidth
-                                        radius: width / 2
-                                        color: tab.status === "blocked" ? theme.red : tab.status === "done" ? theme.green : Material.accent
-                                        border.width: tab.status === "blocked" ? 2 : 0
-                                        border.color: Qt.lighter(theme.red, 1.5)
-                                        SequentialAnimation on opacity {
-                                            running: tab.status === "working"
-                                            loops: Animation.Infinite
-                                            NumberAnimation { to: 0.25; duration: 700; easing.type: Easing.InOutSine }
-                                            NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            Label { text: window.sessionRow?.label ?? ""; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Label { text: window.sessionRow?.host_label ?? ""; font.pixelSize: 11; opacity: 0.55 }
+                        }
+                    }
+
+                    Rectangle {
+                        id: track
+                        // As wide as its tabs, and narrower only when the window is;
+                        // the spare room goes to the spacer after +.
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 120
+                        Layout.preferredWidth: tabRow.implicitWidth + 8
+                        Layout.maximumWidth: tabRow.implicitWidth + 8
+                        Layout.preferredHeight: 36
+                        radius: height / 2
+                        color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, window.lightTheme ? 0.06 : 0.05)
+                        border.color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06)
+
+                        Flickable {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            contentWidth: tabRow.implicitWidth
+                            interactive: contentWidth > width
+                            boundsBehavior: Flickable.StopAtBounds
+                            clip: true
+                            Row {
+                                id: tabRow
+                                height: parent.height
+                                spacing: 2
+                                Repeater {
+                                    model: backend.windows
+                                    delegate: Rectangle {
+                                        id: pill
+                                        required property var modelData
+                                        readonly property bool active: modelData.window_id === backend.activeWindow
+                                        readonly property string status: modelData.status ?? ""
+                                        readonly property bool hasIcon: (modelData.icon ?? "").length > 0
+                                        height: tabRow.height
+                                        width: Math.min(230, pillRow.implicitWidth + 22)
+                                        radius: height / 2
+                                        color: active ? (window.lightTheme ? theme.background : Qt.tint(theme.background, Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.12)))
+                                             : pillHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06) : "transparent"
+                                        border.color: active ? window.hairline : "transparent"
+                                        Behavior on color { ColorAnimation { duration: 90 } }
+
+                                        RowLayout {
+                                            id: pillRow
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            x: 11
+                                            width: parent.width - 16
+                                            spacing: 7
+                                            // The tab's agent, badged with its most urgent
+                                            // status; a plain dot when it has no agent.
+                                            Item {
+                                                visible: pill.hasIcon || (pill.status.length > 0 && pill.status !== "idle")
+                                                Layout.preferredWidth: pill.hasIcon ? 16 : 8
+                                                Layout.preferredHeight: 16
+                                                Image {
+                                                    visible: pill.hasIcon
+                                                    anchors.centerIn: parent
+                                                    source: pill.modelData.icon ?? ""
+                                                    width: 15; height: 15
+                                                    sourceSize: Qt.size(30, 30)
+                                                }
+                                                Rectangle {
+                                                    id: badge
+                                                    visible: pill.status.length > 0 && pill.status !== "idle"
+                                                    width: pill.status === "blocked" ? 8 : 7
+                                                    height: width
+                                                    radius: width / 2
+                                                    x: pill.hasIcon ? parent.width - width + 2 : (parent.width - width) / 2
+                                                    y: pill.hasIcon ? -2 : (parent.height - height) / 2
+                                                    color: pill.status === "blocked" ? theme.red : pill.status === "done" ? theme.green : Material.accent
+                                                    border.width: pill.hasIcon ? 1.5 : 0
+                                                    border.color: pill.color.a > 0 ? pill.color : window.chrome
+                                                    SequentialAnimation on opacity {
+                                                        running: pill.status === "working"
+                                                        loops: Animation.Infinite
+                                                        NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
+                                                        NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+                                                        onRunningChanged: if (!running) badge.opacity = 1
+                                                    }
+                                                }
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: pill.modelData.label
+                                                elide: Text.ElideRight
+                                                font.pixelSize: 13
+                                                color: theme.foreground
+                                                opacity: pill.active ? 1 : 0.62
+                                            }
+                                            // Close: on the tab in front and the one under the pointer.
+                                            Rectangle {
+                                                Layout.preferredWidth: 18
+                                                Layout.preferredHeight: 18
+                                                radius: 9
+                                                opacity: pill.active || pillHover.hovered ? 1 : 0
+                                                color: closeHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.12) : "transparent"
+                                                Image {
+                                                    anchors.centerIn: parent
+                                                    source: "qrc:/icons/ui/close.svg"
+                                                    width: 12; height: 12
+                                                    sourceSize: Qt.size(24, 24)
+                                                    opacity: closeHover.hovered ? 1 : 0.7
+                                                }
+                                                HoverHandler { id: closeHover; enabled: parent.opacity > 0 }
+                                                TapHandler {
+                                                    enabled: parent.opacity > 0
+                                                    onTapped: backend.closeTab(backend.currentSession, pill.modelData.window_id)
+                                                }
+                                                ToolTip.text: qsTr("Close Tab")
+                                                ToolTip.visible: closeHover.hovered
+                                                ToolTip.delay: 600
+                                            }
                                         }
-                                    }
-                                    Label {
-                                        Layout.fillWidth: true
-                                        Layout.maximumWidth: 180
-                                        text: tab.modelData.label
-                                        elide: Text.ElideRight
-                                        font.pixelSize: 13
-                                        font.weight: tab.active ? Font.DemiBold : Font.Normal
-                                        color: tab.active ? Material.accent : theme.foreground
-                                        opacity: tab.active ? 1 : 0.7
-                                    }
-                                    // Close: shown on the tab in front and under the pointer.
-                                    ToolButton {
-                                        Layout.preferredWidth: 20
-                                        Layout.preferredHeight: 20
-                                        padding: 0
-                                        opacity: tab.active || tabHoverArea.hovered ? (hovered ? 1 : 0.55) : 0
-                                        enabled: opacity > 0
-                                        contentItem: Label {
-                                            text: "×"
-                                            font.pixelSize: 15
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                            color: theme.foreground
+                                        HoverHandler { id: pillHover }
+                                        TapHandler {
+                                            onTapped: if (!closeHover.hovered) backend.selectWindow(pill.modelData.window_id)
                                         }
-                                        ToolTip.text: qsTr("Close Tab")
-                                        ToolTip.visible: hovered
+                                        TapHandler {
+                                            acceptedButtons: Qt.MiddleButton
+                                            onTapped: backend.closeTab(backend.currentSession, pill.modelData.window_id)
+                                        }
+                                        TapHandler {
+                                            id: pillRightTap
+                                            acceptedButtons: Qt.RightButton
+                                            onTapped: {
+                                                listMenu.sessionId = backend.currentSession
+                                                listMenu.windowId = pill.modelData.window_id
+                                                listMenu.label = pill.modelData.label ?? ""
+                                                listMenu.popup(pill, pillRightTap.point.position.x, pillRightTap.point.position.y)
+                                            }
+                                        }
+                                        ToolTip.text: modelData.label
+                                        ToolTip.visible: pillHover.hovered && pillRow.implicitWidth + 22 > 230
                                         ToolTip.delay: 600
-                                        onClicked: backend.closeTab(backend.currentSession, tab.modelData.window_id)
-                                    }
-                                }
-                                TapHandler {
-                                    acceptedButtons: Qt.MiddleButton
-                                    onTapped: backend.closeTab(backend.currentSession, tab.modelData.window_id)
-                                }
-                                TapHandler {
-                                    id: tabRightTap
-                                    acceptedButtons: Qt.RightButton
-                                    onTapped: {
-                                        listMenu.sessionId = backend.currentSession
-                                        listMenu.windowId = tab.modelData.window_id
-                                        listMenu.label = tab.modelData.label ?? ""
-                                        listMenu.popup(tab, tabRightTap.point.position.x, tabRightTap.point.position.y)
                                     }
                                 }
                             }
                         }
                     }
-                    ToolButton {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 36
-                        Layout.leftMargin: 2
-                        text: "+"
-                        font.pixelSize: 18
+
+                    // A new tab, round like the pills.
+                    Rectangle {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        radius: 16
+                        color: plusHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.08) : "transparent"
+                        Label {
+                            anchors.centerIn: parent
+                            anchors.verticalCenterOffset: -1
+                            text: "+"
+                            font.pixelSize: 20
+                            opacity: plusHover.hovered ? 1 : 0.7
+                        }
+                        HoverHandler { id: plusHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: backend.newTab(backend.currentSession) }
                         ToolTip.text: qsTr("New Tab") + "  (Ctrl+Shift+T)"
-                        ToolTip.visible: hovered
+                        ToolTip.visible: plusHover.hovered
                         ToolTip.delay: 400
-                        onClicked: backend.newTab(backend.currentSession)
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -569,7 +666,7 @@ ApplicationWindow {
 
                 Rectangle {
                     anchors.fill: parent
-                    color: theme.background // panes draw their own borders; gaps stay plain
+                    color: window.chrome // panes are cards on it; the gaps show it
                 }
 
                 // Zooming: the pane is already at its new size underneath (one
@@ -620,7 +717,8 @@ ApplicationWindow {
                     id: paneArea
                     objectName: "paneArea"
                     anchors.fill: parent
-                    anchors.margins: 4
+                    anchors.margins: window.gutter
+                    anchors.topMargin: topBar.visible ? 0 : window.gutter
 
                     // Dragging a pane by its handle: the pane under the pointer
                     // and the part of it the pane would go to.
@@ -675,20 +773,31 @@ ApplicationWindow {
                             readonly property color accent: Material.accent
                             // Inside the border at its widest, the 2px of a pane
                             // showing its program's status, so it never covers it.
-                            x: modelData.x + 2
-                            y: modelData.y + 2
-                            width: modelData.width - 4
-                            height: 20
+                            // Inside the card's 1px border; kHeader (32) less the border.
+                            x: modelData.x + 1
+                            y: modelData.y + 1
+                            width: modelData.width - 2
+                            height: 31
+                            // The pane's actions, as Rex puts them on its pane headers:
+                            // on the focused pane, or the one under the pointer.
+                            readonly property bool showActions: (barHover.hovered || (modelData.focused ?? false)) && width > 300
                             // Above the dividers, so a press on the bar moves the
                             // pane rather than the border next to it.
                             z: modelData.z + 0.9
 
-                            Rectangle {
+                            // Plain on the card; tinted while it's a handle under the
+                            // pointer, rounded at the top to follow the card.
+                            Item {
                                 anchors.fill: parent
-                                color: barDrag.active ? Qt.tint(theme.background, Qt.rgba(bar.accent.r, bar.accent.g, bar.accent.b, 0.35))
-                                     : bar.lit ? Qt.tint(theme.background, Qt.rgba(bar.fg.r, bar.fg.g, bar.fg.b, 0.13))
-                                     : Qt.tint(theme.background, Qt.rgba(bar.fg.r, bar.fg.g, bar.fg.b, 0.06))
-                                Behavior on color { ColorAnimation { duration: 90 } }
+                                clip: true
+                                Rectangle {
+                                    width: parent.width
+                                    height: parent.height + 10
+                                    radius: 9
+                                    color: barDrag.active ? Qt.rgba(bar.accent.r, bar.accent.g, bar.accent.b, 0.3)
+                                         : bar.lit ? Qt.rgba(bar.fg.r, bar.fg.g, bar.fg.b, 0.06) : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 90 } }
+                                }
                             }
                             // Progress a program reports with OSC 9;4, along the
                             // bottom of the bar.
@@ -715,27 +824,28 @@ ApplicationWindow {
                                 id: headerIcon
                                 visible: (bar.modelData.icon ?? "").length > 0
                                 source: bar.modelData.icon ?? ""
-                                x: 8
+                                x: 8 // the terminal's first column: border 1 + padding 8
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 12
-                                height: 12
-                                sourceSize: Qt.size(24, 24)
+                                width: 14
+                                height: 14
+                                sourceSize: Qt.size(28, 28)
                             }
                             Label {
                                 anchors.verticalCenter: parent.verticalCenter
-                                x: headerIcon.visible ? 26 : 8
-                                // Stops short of the grip in the middle.
-                                width: bar.draggable ? parent.width / 2 - x - 16 : parent.width - x - 8
+                                x: headerIcon.visible ? 28 : 8
+                                // Stops short of the grip in the middle and the actions.
+                                width: Math.min(bar.draggable ? parent.width / 2 - x - 16 : parent.width - x - 8,
+                                                bar.showActions ? actions.x - x - 8 : parent.width)
                                 elide: Text.ElideRight
                                 text: (bar.modelData.rang ? "🔔 " : "") + (bar.modelData.title ?? "")
-                                font.pixelSize: 11
-                                font.bold: bar.modelData.focused ?? false
+                                font.pixelSize: 13
+                                font.weight: (bar.modelData.focused ?? false) ? Font.DemiBold : Font.Normal
                                 color: theme.foreground
-                                opacity: (bar.modelData.focused ?? false) ? 0.9 : 0.55
+                                opacity: (bar.modelData.focused ?? false) ? 0.95 : 0.6
                             }
                             // The grip: two rows of three dots, part of the bar.
                             Grid {
-                                visible: bar.draggable
+                                visible: bar.draggable && bar.lit
                                 anchors.centerIn: parent
                                 rows: 2
                                 columns: 3
@@ -752,10 +862,46 @@ ApplicationWindow {
                                 }
                             }
 
+                            Row {
+                                id: actions
+                                visible: bar.showActions
+                                anchors.right: parent.right
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+                                Repeater {
+                                    model: [
+                                        { icon: "split-right", action: "pane.split.right", tip: qsTr("Split Right") },
+                                        { icon: "split-down", action: "pane.split.down", tip: qsTr("Split Down") },
+                                        { icon: "float", action: "pane.float", tip: qsTr("Float or Dock") },
+                                        { icon: "zoom", action: "pane.zoom", tip: qsTr("Zoom") },
+                                        { icon: "close", action: "pane.close", tip: qsTr("Close Pane") }
+                                    ]
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        width: 24
+                                        height: 22
+                                        radius: 6
+                                        color: actionHover.hovered ? Qt.rgba(bar.fg.r, bar.fg.g, bar.fg.b, 0.1) : "transparent"
+                                        Image {
+                                            anchors.centerIn: parent
+                                            source: "qrc:/icons/ui/" + parent.modelData.icon + ".svg"
+                                            width: 15; height: 15
+                                            sourceSize: Qt.size(30, 30)
+                                            opacity: actionHover.hovered ? 1 : 0.65
+                                        }
+                                        HoverHandler { id: actionHover; cursorShape: Qt.PointingHandCursor }
+                                        TapHandler { onTapped: backend.performOnPane(bar.modelData.block_id, parent.modelData.action) }
+                                        ToolTip.text: modelData.tip
+                                        ToolTip.visible: actionHover.hovered
+                                        ToolTip.delay: 500
+                                    }
+                                }
+                            }
+
                             HoverHandler {
                                 id: barHover
-                                enabled: bar.draggable
-                                cursorShape: barDrag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                cursorShape: !bar.draggable ? Qt.ArrowCursor : barDrag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                             }
                             TapHandler {
                                 onTapped: backend.focusPane(backend.currentSession, bar.modelData.block_id)
@@ -1001,8 +1147,8 @@ ApplicationWindow {
                             border.width: 1
                             // The panes inside draw their own borders, and the
                             // focused one shows the accent, so the frame stays quiet.
-                            border.color: Qt.lighter(theme.surface, 1.6)
-                            radius: Math.min(4, theme.radius)
+                            border.color: window.hairline
+                            radius: 12
                             // The terminals aren't children of the frame, so
                             // carry them along while it's dragged.
                             onXChanged: if (drag.active) backend.dragLayer(modelData.layer_id, x, y)
@@ -1010,7 +1156,7 @@ ApplicationWindow {
 
                             Item {
                                 width: parent.width
-                                height: 22
+                                height: 30
 
                                 Label {
                                     anchors.verticalCenter: parent.verticalCenter
@@ -1310,36 +1456,109 @@ ApplicationWindow {
         }
     }
 
-    // Every setting in one place. Changes apply as they're made.
+    // Every setting in one place, in grouped cards. Changes apply as they're made.
     Popup {
         id: settingsPanel
         anchors.centerIn: Overlay.overlay
-        width: Math.min(560, window.width - 80)
-        height: Math.min(640, window.height - 80)
+        width: Math.min(600, window.width - 80)
+        height: Math.min(700, window.height - 80)
         modal: true
         Overlay.modal: Rectangle { color: "#99000000" }
         padding: 0
-        background: Rectangle { color: Qt.lighter(theme.background, 1.25); radius: Math.min(8, theme.radius); border.color: theme.surface }
+        background: Rectangle { color: window.chrome; radius: 14; border.color: window.hairline }
 
-        component Heading: Label {
-            Layout.topMargin: 14
-            font.pixelSize: 12
-            font.bold: true
-            font.capitalization: Font.AllUppercase
-            font.letterSpacing: 1
-            opacity: 0.6
+        // A heading, then its rows on one rounded card.
+        component Group: ColumnLayout {
+            property alias title: groupTitle.text
+            default property alias rows: groupRows.data
+            Layout.fillWidth: true
+            Layout.topMargin: 10
+            spacing: 6
+            Label { id: groupTitle; Layout.leftMargin: 4; font.pixelSize: 12; font.weight: Font.DemiBold; opacity: 0.55 }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: groupRows.implicitHeight
+                radius: 10
+                color: theme.background
+                border.color: window.hairline
+                ColumnLayout {
+                    id: groupRows
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    spacing: 0
+                }
+            }
         }
-        component SettingRow: RowLayout {
+        // What it is on the left, with a line of explanation; its control on
+        // the right; a hairline under it.
+        component SettingRow: Item {
             property alias text: rowLabel.text
             property alias note: rowNote.text
+            default property alias control: controlSlot.data
             Layout.fillWidth: true
-            spacing: 12
+            implicitHeight: Math.max(46, texts.implicitHeight + 22)
             ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 1
-                Label { id: rowLabel; Layout.fillWidth: true }
-                Label { id: rowNote; Layout.fillWidth: true; visible: text.length > 0; wrapMode: Text.Wrap; font.pixelSize: 11; opacity: 0.55 }
+                id: texts
+                anchors.left: parent.left
+                anchors.leftMargin: 14
+                anchors.right: controlSlot.left
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Label { id: rowLabel; Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 14 }
+                Label { id: rowNote; Layout.fillWidth: true; visible: text.length > 0; wrapMode: Text.Wrap; font.pixelSize: 12; opacity: 0.55 }
             }
+            Row {
+                id: controlSlot
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+            }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.leftMargin: 14
+                anchors.right: parent.right
+                height: 1
+                color: window.hairline
+            }
+        }
+        component StepButton: Rectangle {
+            property Item stepper
+            property string glyph
+            property int delta
+            width: 30; height: 30; radius: 15
+            color: stepHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.1) : "transparent"
+            Label { anchors.centerIn: parent; text: parent.glyph; font.pixelSize: 16 }
+            HoverHandler { id: stepHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: parent.stepper.moved(Math.max(parent.stepper.from, Math.min(parent.stepper.to, parent.stepper.value + parent.delta))) }
+        }
+        // − value +, compact, in place of the large Material spin box.
+        component Stepper: Rectangle {
+            id: stepper
+            property int value
+            property int from
+            property int to
+            property int step: 1
+            signal moved(int value)
+            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+            width: 108
+            height: 30
+            radius: 15
+            color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06)
+            border.color: window.hairline
+            StepButton { stepper: stepper; anchors.left: parent.left; glyph: "−"; delta: -stepper.step }
+            Label { anchors.centerIn: parent; text: stepper.value; font.pixelSize: 13; font.weight: Font.DemiBold }
+            StepButton { stepper: stepper; anchors.right: parent.right; glyph: "+"; delta: stepper.step }
+        }
+        component SmallButton: Button {
+            flat: true
+            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+            topInset: 0; bottomInset: 0
+            implicitHeight: 30
+            font.pixelSize: 13
+            font.capitalization: Font.MixedCase
         }
 
         ColumnLayout {
@@ -1347,100 +1566,113 @@ ApplicationWindow {
             spacing: 0
             RowLayout {
                 Layout.fillWidth: true
-                Layout.margins: 16
-                Label { text: qsTr("Settings"); font.pixelSize: 18; font.bold: true; Layout.fillWidth: true }
-                ToolButton { text: "✕"; onClicked: settingsPanel.close() }
+                Layout.leftMargin: 22
+                Layout.rightMargin: 14
+                Layout.topMargin: 16
+                Layout.bottomMargin: 4
+                Label { text: qsTr("Settings"); font.pixelSize: 18; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                Rectangle {
+                    width: 28; height: 28; radius: 14
+                    color: closeSettingsHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.1) : "transparent"
+                    Image { anchors.centerIn: parent; source: "qrc:/icons/ui/close.svg"; width: 14; height: 14; sourceSize: Qt.size(28, 28) }
+                    HoverHandler { id: closeSettingsHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: settingsPanel.close() }
+                }
             }
             ScrollView {
+                id: settingsScroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentWidth: availableWidth
                 clip: true
                 ColumnLayout {
-                    width: parent.width - 32
-                    x: 16
-                    spacing: 8
+                    width: settingsScroll.availableWidth - 36
+                    x: 18
+                    spacing: 6
 
-                    Heading { text: qsTr("Appearance") }
-                    SettingRow {
-                        text: qsTr("Text size")
-                        note: qsTr("Ctrl+= and Ctrl+- change it too; Ctrl+0 goes back to 12.")
-                        SpinBox {
-                            from: 6; to: 36
-                            value: backend.fontSize
-                            editable: true
-                            onValueModified: backend.fontSize = value
+                    Group {
+                        title: qsTr("Appearance")
+                        SettingRow {
+                            text: qsTr("Text size")
+                            note: qsTr("Ctrl+= and Ctrl+- change it too; Ctrl+0 goes back to 12.")
+                            Stepper { from: 6; to: 36; value: backend.fontSize; onMoved: v => backend.fontSize = v }
                         }
-                        Button { text: qsTr("Reset"); flat: true; onClicked: backend.fontSize = 12 }
-                    }
-                    SettingRow {
-                        text: qsTr("Session list width")
-                        note: qsTr("You can also drag the list's right edge.")
-                        SpinBox {
-                            from: 160; to: 520; stepSize: 10
-                            value: sidebar.openWidth
-                            editable: true
-                            onValueModified: sidebar.openWidth = value
+                        SettingRow {
+                            text: qsTr("Session list width")
+                            note: qsTr("You can also drag the list's right edge.")
+                            Stepper { from: 160; to: 520; step: 10; value: sidebar.openWidth; onMoved: v => sidebar.openWidth = v }
                         }
-                        Button { text: qsTr("Reset"); flat: true; onClicked: sidebar.openWidth = 200 }
                     }
 
-                    Heading { text: qsTr("Behavior") }
-                    SettingRow {
-                        text: qsTr("Focus follows the mouse")
-                        note: qsTr("Pointing at a pane focuses it, without a click.")
-                        Switch { checked: backend.focusFollowsMouse; onToggled: backend.focusFollowsMouse = checked }
-                    }
-                    SettingRow {
-                        text: qsTr("Desktop notifications")
-                        note: qsTr("When a program needs you or finishes and you aren't looking at it.")
-                        Switch { checked: backend.desktopNotifications; onToggled: backend.desktopNotifications = checked }
-                    }
-                    SettingRow {
-                        text: qsTr("Copy selections to the clipboard")
-                        note: qsTr("Selected text always goes to the primary selection for middle-click paste.")
-                        Switch { checked: backend.copyOnSelect; onToggled: backend.copyOnSelect = checked }
+                    Group {
+                        title: qsTr("Behavior")
+                        SettingRow {
+                            text: qsTr("Focus follows the mouse")
+                            note: qsTr("Pointing at a pane focuses it, without a click.")
+                            Switch { checked: backend.focusFollowsMouse; onToggled: backend.focusFollowsMouse = checked }
+                        }
+                        SettingRow {
+                            text: qsTr("Desktop notifications")
+                            note: qsTr("When a program needs you or finishes and you aren't looking at it.")
+                            Switch { checked: backend.desktopNotifications; onToggled: backend.desktopNotifications = checked }
+                        }
+                        SettingRow {
+                            text: qsTr("Copy selections to the clipboard")
+                            note: qsTr("Selected text always goes to the primary selection for middle-click paste.")
+                            Switch { checked: backend.copyOnSelect; onToggled: backend.copyOnSelect = checked }
+                        }
                     }
 
-                    Heading { text: qsTr("Remote hosts") }
-                    Repeater {
-                        model: backend.remoteHosts
-                        delegate: SettingRow {
-                            required property var modelData
-                            text: modelData.label
-                            note: modelData.endpoint + (modelData.connected ? "" : "  ·  " + qsTr("not connected"))
-                            Rectangle {
-                                width: 8; height: 8; radius: 4
-                                color: modelData.connected ? theme.green : theme.red
+                    Group {
+                        title: qsTr("Remote hosts")
+                        Repeater {
+                            model: backend.remoteHosts
+                            delegate: SettingRow {
+                                required property var modelData
+                                text: modelData.label
+                                note: modelData.endpoint
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 6
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 8; height: 8; radius: 4
+                                        color: modelData.connected ? theme.green : theme.red
+                                    }
+                                    Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: modelData.connected ? qsTr("Connected") : qsTr("Not connected")
+                                        font.pixelSize: 12
+                                        opacity: 0.6
+                                    }
+                                }
+                                SmallButton { text: qsTr("Remove"); onClicked: backend.removeRemoteHost(modelData.key) }
                             }
-                            Button { text: qsTr("Remove"); flat: true; onClicked: backend.removeRemoteHost(modelData.key) }
                         }
-                    }
-                    Label {
-                        visible: backend.remoteHosts.length === 0
-                        text: qsTr("No remote hosts.")
-                        opacity: 0.55
-                    }
-                    Button {
-                        text: qsTr("Add Remote Host…")
-                        onClicked: { settingsPanel.close(); addHost.begin() }
+                        SettingRow {
+                            text: backend.remoteHosts.length === 0 ? qsTr("No remote hosts") : qsTr("Another machine")
+                            note: qsTr("A Rex server on your tailnet, such as a Mac running Rex.")
+                            SmallButton { text: qsTr("Add…"); highlighted: true; onClicked: { settingsPanel.close(); addHost.begin() } }
+                        }
                     }
 
-                    Heading { text: qsTr("Muted sessions and panes") }
-                    Repeater {
-                        model: backend.mutedSessions
-                        delegate: SettingRow {
-                            required property var modelData
-                            text: "🔕  " + modelData.label
-                            note: modelData.host_label
-                            Button { text: qsTr("Unmute"); flat: true; onClicked: backend.unmute(modelData.key) }
+                    Group {
+                        title: qsTr("Muted sessions and panes")
+                        Layout.bottomMargin: 20
+                        Repeater {
+                            model: backend.mutedSessions
+                            delegate: SettingRow {
+                                required property var modelData
+                                text: "🔕  " + modelData.label
+                                note: modelData.host_label
+                                SmallButton { text: qsTr("Unmute"); onClicked: backend.unmute(modelData.key) }
+                            }
                         }
-                    }
-                    Label {
-                        visible: backend.mutedSessions.length === 0
-                        text: qsTr("Nothing muted. Mute a session with the bell next to it in the list, or a pane from its right-click menu.")
-                        opacity: 0.55
-                        Layout.bottomMargin: 16
+                        SettingRow {
+                            visible: backend.mutedSessions.length === 0
+                            text: qsTr("Nothing muted")
+                            note: qsTr("Mute a session with the bell next to it in the list, or a pane from its right-click menu.")
+                        }
                     }
                 }
             }

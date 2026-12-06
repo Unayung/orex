@@ -75,6 +75,8 @@ brought back for a minute with Undo or Ctrl+Shift+Z. In the list, a tab with
 one pane, as an agent's tab usually is, is a single row with what the agent
 says it's doing underneath.
 
+The focused pane's header, or the one under the pointer, has buttons to split
+it right or down, float it, zoom it, and close it, as Rex's pane headers do.
 Right-click a pane for copy, paste, split, float, zoom, and close; they act on
 that pane. Click a pane to focus it. Everything else goes to the program in the pane.
 Right-click a session or tab in the list, or a tab in the tab bar, to rename it.
