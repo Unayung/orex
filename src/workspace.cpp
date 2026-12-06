@@ -722,14 +722,12 @@ void Workspace::selectSession(QString sessionId) {
     m_view = {};
     m_revision = -1;
     emit currentSessionChanged();
-    // The list already holds this session's view: draw it now instead of
-    // waiting a round trip for attach, which matters on a remote host. The
-    // attach reply replaces it only if the session changed meanwhile.
-    const QJsonObject cached = host->views.value(sessionId);
-    if (cached.isEmpty())
-        emit viewChanged();
-    else
-        applyView(cached);
+    // The list already holds this session's view: show its tabs now instead
+    // of after a round trip, which matters on a remote host. Panes wait for
+    // attach (m_revision stays -1, so its reply lays them out): a block
+    // streamed before the session is attached stays blank.
+    m_view = host->views.value(sessionId);
+    emit viewChanged();
     m_rex->call("session.attach", {{"session_id", sessionId}},
                 [this, sessionId](const QJsonObject &view, const QJsonObject &error) {
         if (sessionId != m_sessionId)
