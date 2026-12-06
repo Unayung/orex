@@ -106,8 +106,8 @@ rounding. Without Omarchy, orex uses a dark default.
 
 ## Build
 
-orex needs Qt 6 (base, declarative, wayland) and the `ghostty` package, which
-installs libghostty-vt.
+orex needs Qt 6 (base, declarative, wayland) and libghostty-vt 1.0 or later
+(the `libghostty-vt` package).
 
 ```sh
 bin/build           # build/orex

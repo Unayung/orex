@@ -315,7 +315,7 @@ void TerminalItem::Private::endHold()
     if (!held)
         return;
     // Setting the mode directly doesn't call the hold callback.
-    GhosttyTerminalModeConfig config{GHOSTTY_MODE_SYNC_OUTPUT, false};
+    GhosttyTerminalModeConfig config{GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, false};
     ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_MODE, &config);
     held = false;
     holdTimer.stop();
@@ -385,7 +385,7 @@ void TerminalItem::Private::readCell(int x, const GhosttyRenderStateColors &colo
     if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL)
         return;
 
-    GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
+    GhosttyStyle style{};
     ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
 
     Cell cell;
@@ -414,7 +414,7 @@ void TerminalItem::Private::readCell(int x, const GhosttyRenderStateColors &colo
     cell.hasBg = ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &rgb)
         == GHOSTTY_SUCCESS;
     cell.bg = cell.hasBg ? toColor(rgb) : toColor(colors.background);
-    if (style.inverse) {
+    if (style.flags & GHOSTTY_STYLE_FLAG_INVERSE) {
         std::swap(cell.fg, cell.bg);
         cell.hasBg = true;
     }
@@ -426,11 +426,11 @@ void TerminalItem::Private::readCell(int x, const GhosttyRenderStateColors &colo
         cell.hasBg = true;
     }
 
-    cell.font = (style.bold ? 1 : 0) | (style.italic ? 2 : 0);
-    cell.faint = style.faint;
-    cell.invisible = style.invisible;
-    cell.strike = style.strikethrough;
-    cell.underline = style.underline != 0;
+    cell.font = (style.flags & GHOSTTY_STYLE_FLAG_BOLD ? 1 : 0) | (style.flags & GHOSTTY_STYLE_FLAG_ITALIC ? 2 : 0);
+    cell.faint = style.flags & GHOSTTY_STYLE_FLAG_FAINT;
+    cell.invisible = style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE;
+    cell.strike = style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH;
+    cell.underline = GHOSTTY_STYLE_UNDERLINE(style) != GHOSTTY_SGR_UNDERLINE_NONE;
     switch (style.underline_color.tag) {
     case GHOSTTY_STYLE_COLOR_PALETTE:
         cell.underlineColor = toColor(colors.palette[style.underline_color.value.palette]);
@@ -518,19 +518,19 @@ QByteArray TerminalItem::Private::encodeKey(GhosttyKeyAction action, GhosttyKey 
     // the encoder must not report it again as a modifier.
     ghostty_key_event_set_consumed_mods(keyEvent, utf8.isEmpty() ? 0 : (mods & GHOSTTY_MODS_SHIFT));
     ghostty_key_event_set_composing(keyEvent, false);
-    ghostty_key_event_set_utf8(keyEvent, utf8.isEmpty() ? nullptr : utf8.constData(), size_t(utf8.size()));
+    ghostty_key_event_set_utf8(keyEvent, utf8.isEmpty() ? GhosttyString{} : GhosttyString{reinterpret_cast<const uint8_t *>(utf8.constData()), size_t(utf8.size())});
     ghostty_key_event_set_unshifted_codepoint(keyEvent, unshifted);
 
     // The program can switch cursor-key or Kitty keyboard modes at any time,
     // so the encoder is brought up to date before every key.
-    ghostty_key_encoder_setopt_from_terminal(encoder, term);
+    ghostty_key_encoder_set_from_terminal(encoder, term);
 
     char buf[128];
     size_t len = 0;
-    GhosttyResult r = ghostty_key_encoder_encode(encoder, keyEvent, buf, sizeof buf, &len);
+    GhosttyResult r = ghostty_key_encoder_encode(encoder, keyEvent, reinterpret_cast<uint8_t *>(buf), sizeof buf, &len);
     if (r == GHOSTTY_OUT_OF_SPACE) {
         QByteArray big(qsizetype(len), Qt::Uninitialized);
-        r = ghostty_key_encoder_encode(encoder, keyEvent, big.data(), size_t(big.size()), &len);
+        r = ghostty_key_encoder_encode(encoder, keyEvent, reinterpret_cast<uint8_t *>(big.data()), size_t(big.size()), &len);
         return r == GHOSTTY_SUCCESS ? big.left(qsizetype(len)) : QByteArray();
     }
     return r == GHOSTTY_SUCCESS ? QByteArray(buf, qsizetype(len)) : QByteArray();
@@ -579,11 +579,11 @@ void TerminalItem::Private::paste(QClipboard::Mode mode)
     QByteArray out(data.size() + 12, Qt::Uninitialized);
     size_t written = 0;
     GhosttyResult r = ghostty_paste_encode(data.data(), size_t(data.size()), bracketed,
-                                           out.data(), size_t(out.size()), &written);
+                                           reinterpret_cast<uint8_t *>(out.data()), size_t(out.size()), &written);
     if (r == GHOSTTY_OUT_OF_SPACE) {
         out.resize(qsizetype(written));
         r = ghostty_paste_encode(data.data(), size_t(data.size()), bracketed,
-                                 out.data(), size_t(out.size()), &written);
+                                 reinterpret_cast<uint8_t *>(out.data()), size_t(out.size()), &written);
     }
     if (r != GHOSTTY_SUCCESS || written == 0)
         return;
@@ -599,7 +599,7 @@ void TerminalItem::Private::reportFocus(GhosttyFocusEvent event)
         return;
     char buf[8];
     size_t len = 0;
-    if (ghostty_focus_encode(event, buf, sizeof buf, &len) == GHOSTTY_SUCCESS && len > 0)
+    if (ghostty_focus_encode(event, reinterpret_cast<uint8_t *>(buf), sizeof buf, &len) == GHOSTTY_SUCCESS && len > 0)
         emit q->input(QByteArray(buf, qsizetype(len)));
 }
 
@@ -617,16 +617,16 @@ void TerminalItem::Private::sendMouse(GhosttyMouseAction action, GhosttyMouseBut
 {
     // The program picks the tracking mode and report format, so they are
     // read from the terminal for every event, like the key encoder's modes.
-    ghostty_mouse_encoder_setopt_from_terminal(mouseEncoder, term);
+    ghostty_mouse_encoder_set_from_terminal(mouseEncoder, term);
     GhosttyMouseEncoderSize size = GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
     size.screen_width = uint32_t(qMax(1.0, q->width()));
     size.screen_height = uint32_t(qMax(1.0, q->height()));
     size.cell_width = uint32_t(cellWidth);
     size.cell_height = uint32_t(cellHeight);
-    ghostty_mouse_encoder_setopt(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
-    ghostty_mouse_encoder_setopt(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyPressed);
+    ghostty_mouse_encoder_set(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
+    ghostty_mouse_encoder_set(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyPressed);
     const bool trackLastCell = true;
-    ghostty_mouse_encoder_setopt(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell);
+    ghostty_mouse_encoder_set(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell);
 
     ghostty_mouse_event_set_action(mouseEvent, action);
     if (button == GHOSTTY_MOUSE_BUTTON_UNKNOWN)
@@ -638,14 +638,14 @@ void TerminalItem::Private::sendMouse(GhosttyMouseAction action, GhosttyMouseBut
 
     char buf[64];
     size_t len = 0;
-    if (ghostty_mouse_encoder_encode(mouseEncoder, mouseEvent, buf, sizeof buf, &len) == GHOSTTY_SUCCESS && len > 0)
+    if (ghostty_mouse_encoder_encode(mouseEncoder, mouseEvent, reinterpret_cast<uint8_t *>(buf), sizeof buf, &len) == GHOSTTY_SUCCESS && len > 0)
         emit q->input(QByteArray(buf, qsizetype(len)));
 }
 
 void TerminalItem::Private::scrollViewport(intptr_t rows)
 {
     GhosttyTerminalScrollViewport scroll{};
-    scroll.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA;
+    scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
     scroll.value.delta = rows;
     ghostty_terminal_scroll_viewport(term, scroll);
     endHold();
@@ -659,7 +659,7 @@ void TerminalItem::Private::scrollToBottom()
     if (atBottom)
         return;
     GhosttyTerminalScrollViewport scroll{};
-    scroll.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM;
+    scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
     ghostty_terminal_scroll_viewport(term, scroll);
     scheduleRepaint();
 }
@@ -678,7 +678,7 @@ bool TerminalItem::Private::gridRefAt(QPointF pos, GhosttyGridRef *ref) const
     point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
     point.value.coordinate.x = uint16_t(qBound(0, qFloor(pos.x() / cellWidth), cols - 1));
     point.value.coordinate.y = uint32_t(qBound(0, qFloor(pos.y() / cellHeight), rows - 1));
-    *ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+    *ref = GhosttyGridRef{};
     return ghostty_terminal_grid_ref(term, point, ref) == GHOSTTY_SUCCESS;
 }
 
@@ -756,13 +756,22 @@ QByteArray TerminalItem::Private::selectionText() const
     if (!hasSelection)
         return {};
     // Plain text with soft wraps joined and trailing blanks trimmed is what
-    // Ghostty itself copies. The struct is filled in order because one of
-    // its fields is named "emit", which Qt's macro would swallow.
-    const GhosttyTerminalSelectionFormatOptions options{
-        sizeof(GhosttyTerminalSelectionFormatOptions), GHOSTTY_FORMATTER_FORMAT_PLAIN, true, true, nullptr};
+    // Ghostty itself copies. A new formatter already emits plain text.
+    GhosttySelection selection{};
+    if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS)
+        return {};
+    GhosttyFormatter formatter = nullptr;
+    if (ghostty_formatter_terminal_new(nullptr, &formatter, term) != GHOSTTY_SUCCESS)
+        return {};
+    const bool on = true;
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &on);
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &on);
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection);
     uint8_t *ptr = nullptr;
     size_t len = 0;
-    if (ghostty_terminal_selection_format_alloc(term, nullptr, options, &ptr, &len) != GHOSTTY_SUCCESS)
+    const GhosttyResult r = ghostty_formatter_format_alloc(formatter, nullptr, &ptr, &len);
+    ghostty_formatter_free(formatter);
+    if (r != GHOSTTY_SUCCESS)
         return {};
     const QByteArray text(reinterpret_cast<const char *>(ptr), qsizetype(len));
     ghostty_free(nullptr, ptr, len);
@@ -1090,15 +1099,15 @@ void TerminalItem::paint(QPainter *painter)
     const QRectF cell(cursorX * cw, top, cursorCell.width * cw, ch);
     auto style = cursor.visual_style;
     if (!focused)
-        style = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW;
+        style = GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
     switch (style) {
-    case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR:
+    case GHOSTTY_CURSOR_STYLE_BAR:
         painter->fillRect(QRectF(cell.left(), top, qMax<qreal>(2, d->lineWidth * 2), ch), cursorColor);
         break;
-    case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE:
+    case GHOSTTY_CURSOR_STYLE_UNDERLINE:
         painter->fillRect(QRectF(cell.left(), cell.bottom() - 2, cell.width(), 2), cursorColor);
         break;
-    case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW:
+    case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW:
         painter->setPen(QPen(cursorColor, 1));
         painter->setBrush(Qt::NoBrush);
         painter->drawRect(cell.adjusted(0.5, 0.5, -0.5, -0.5));
@@ -1291,7 +1300,7 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
                                         &intervalNs);
     ghostty_selection_gesture_event_set(d->gesturePress, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE,
                                         &distance);
-    GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
+    GhosttySelection selection{};
     if (ghostty_selection_gesture_event(d->gesture, d->term, d->gesturePress, &selection) == GHOSTTY_SUCCESS)
         d->applySelection(&selection);
     else
@@ -1326,7 +1335,7 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
     ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
     ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &surface);
     ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
-    GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
+    GhosttySelection selection{};
     if (ghostty_selection_gesture_event(d->gesture, d->term, d->gestureDrag, &selection) == GHOSTTY_SUCCESS)
         d->applySelection(&selection);
 }
@@ -1457,7 +1466,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
     // alternate scroll mode.
     GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
     ghostty_terminal_get(d->term, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen);
-    if (screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE && modeEnabled(d->term, GHOSTTY_MODE_ALT_SCROLL)) {
+    if (screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE && modeEnabled(d->term, GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL)) {
         const QByteArray arrow = d->encodeKey(GHOSTTY_KEY_ACTION_PRESS,
                                               notches > 0 ? GHOSTTY_KEY_ARROW_UP : GHOSTTY_KEY_ARROW_DOWN, 0, {}, 0);
         emit input(arrow.repeated(3 * qAbs(notches)));
