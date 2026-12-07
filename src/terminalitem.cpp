@@ -11,6 +11,9 @@
 
 #include <QClipboard>
 #include <QCursor>
+#include <QDateTime>
+#include <QImage>
+#include <QStandardPaths>
 #include <QDropEvent>
 #include <QMimeData>
 #include <QFontDatabase>
@@ -270,6 +273,7 @@ struct TerminalItem::Private {
     void sendKey(QKeyEvent *e, GhosttyKeyAction action);
     void sendUserInput(const QByteArray &bytes);
     void paste(QClipboard::Mode mode);
+    bool pasteImage(QClipboard::Mode mode);
     void reportFocus(GhosttyFocusEvent event);
 
     bool mouseTracking(Qt::KeyboardModifiers mods) const;
@@ -568,8 +572,10 @@ void TerminalItem::Private::sendUserInput(const QByteArray &bytes)
 void TerminalItem::Private::paste(QClipboard::Mode mode)
 {
     QByteArray data = QGuiApplication::clipboard()->text(mode).toUtf8();
-    if (data.isEmpty())
+    if (data.isEmpty()) {
+        pasteImage(mode);
         return;
+    }
 
     // ghostty_terminal_paste would need a write-pty callback, and that would
     // also make this local copy answer the program's queries, which the
@@ -591,6 +597,23 @@ void TerminalItem::Private::paste(QClipboard::Mode mode)
     // keeps it, unlike typing.
     scrollToBottom();
     emit q->input(out.left(qsizetype(written)));
+}
+
+// An image on the clipboard, such as a screenshot, goes up as a file the way
+// a dropped one does, and the terminal types its path: the program can't read
+// this machine's clipboard, and may not even run on it.
+bool TerminalItem::Private::pasteImage(QClipboard::Mode mode)
+{
+    const QImage image = QGuiApplication::clipboard()->image(mode);
+    if (image.isNull())
+        return false;
+    // ponytail: runtime dir is tmpfs and cleared at logout, so these are never deleted by hand.
+    const QString path = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
+        + QDateTime::currentDateTime().toString("/'paste-'yyyyMMdd-hhmmss-zzz'.png'");
+    if (!image.save(path))
+        return false;
+    emit q->filesDropped({path});
+    return true;
 }
 
 void TerminalItem::Private::reportFocus(GhosttyFocusEvent event)
@@ -1134,6 +1157,13 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     if ((key == Qt::Key_V && mods == (Qt::ControlModifier | Qt::ShiftModifier)) ||
         (key == Qt::Key_Insert && mods == Qt::ShiftModifier)) {
         d->paste(QClipboard::Clipboard);
+        event->accept();
+        return;
+    }
+    // Ctrl+V is the program's key, except with only an image to paste: that's
+    // how Claude Code and the like take a screenshot.
+    if (key == Qt::Key_V && mods == Qt::ControlModifier && QGuiApplication::clipboard()->text().isEmpty()
+        && d->pasteImage(QClipboard::Clipboard)) {
         event->accept();
         return;
     }

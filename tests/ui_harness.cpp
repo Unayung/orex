@@ -5,6 +5,7 @@
 
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -39,6 +40,9 @@ int main(int argc, char *argv[]) {
     workspace.start(argv[1]);
     const QString prefix = argv[2];
     const int shots = QString(argv[3]).toInt();
+    // Puts an image file on the clipboard, to test pasting a screenshot.
+    if (qEnvironmentVariableIsSet("OREX_CLIPBOARD_IMAGE"))
+        QGuiApplication::clipboard()->setImage(QImage(qEnvironmentVariable("OREX_CLIPBOARD_IMAGE")));
     // Simulates coming back to orex: focus moves away from the pane and back.
     if (qEnvironmentVariableIsSet("OREX_REFOCUS_AT"))
         QTimer::singleShot(qEnvironmentVariableIntValue("OREX_REFOCUS_AT"), [window] {
