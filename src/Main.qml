@@ -1602,10 +1602,18 @@ ApplicationWindow {
     }
 
     // A host's menu in the list.
+    // One per menu: an Item has one parent, so menus can't share a background instance.
+    component MenuBackground: Rectangle {
+        implicitWidth: 200
+        color: Qt.lighter(theme.background, 1.6)
+        border.color: theme.surface
+        radius: Math.min(6, theme.radius)
+    }
+
     Menu {
         id: hostMenu
         property string hostKey
-        background: listMenu.background
+        background: MenuBackground {}
         MenuItem {
             text: qsTr("New Session") + "  (Ctrl+Shift+N)"
             onTriggered: backend.newSession(hostMenu.hostKey)
@@ -1619,12 +1627,7 @@ ApplicationWindow {
         property string windowId
         property string label
         property string host
-        background: Rectangle {
-            implicitWidth: 200
-            color: Qt.lighter(theme.background, 1.6)
-            border.color: theme.surface
-            radius: Math.min(6, theme.radius)
-        }
+        background: MenuBackground {}
         MenuItem {
             text: qsTr("New Tab")
             onTriggered: backend.newTab(listMenu.sessionId)
