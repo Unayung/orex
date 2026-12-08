@@ -5,7 +5,7 @@ pkgdesc='A Rex client for Omarchy: every session, tab, and split of a Rex server
 arch=('x86_64' 'aarch64')
 license=('MIT')
 # libghostty-vt, the terminal core, has its own package since 1.0.
-depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'libghostty-vt>=1.0')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'libghostty-vt>=1.0' 'qrencode')
 optdepends=('rex: the Rex server orex connects to')
 makedepends=('gcc' 'make')
 source=()

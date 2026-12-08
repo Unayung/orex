@@ -5,7 +5,7 @@ TARGET = orex
 TEMPLATE = app
 
 # ponytail: Arch's libghostty-vt.pc points at the build-time prefix, so link directly.
-LIBS += -lghostty-vt
+LIBS += -lghostty-vt -lqrencode
 
 HEADERS += \
     src/filepaths.h \

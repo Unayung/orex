@@ -76,6 +76,19 @@ class Workspace : public QObject {
     Q_PROPERTY(bool activityBySession READ activityBySession WRITE setActivityBySession NOTIFY sessionsChanged)
     Q_PROPERTY(bool activityIdle READ activityIdle WRITE setActivityIdle NOTIFY sessionsChanged)
     Q_PROPERTY(bool scrollMessages READ scrollMessages WRITE setScrollMessages NOTIFY settingsChanged)
+    // Rex's "Closing last tab": keep a session whose last tab closes, with
+    // no tabs, instead of closing it. Remembered.
+    Q_PROPERTY(bool keepEmptySessions READ keepEmptySessions WRITE setKeepEmptySessions NOTIFY settingsChanged)
+    // How long a closed pane, tab, or session can be reopened, in seconds
+    // (Rex allows up to 600); 0 closes at once. Remembered.
+    Q_PROPERTY(int undoSeconds READ undoSeconds WRITE setUndoSeconds NOTIFY settingsChanged)
+    // Pairing a phone or tablet with this machine's server, as server.status
+    // reports it: state, error, open_until, request {device_id, name, code},
+    // devices [{id, name, paired_at, connected}].
+    Q_PROPERTY(QVariantMap pairing READ pairing NOTIFY pairingChanged)
+    // While a device may ask to pair: the pairing link as a QR code image,
+    // a data URL. Empty otherwise. Never saved or logged.
+    Q_PROPERTY(QString pairingQr READ pairingQr NOTIFY pairingChanged)
     Q_PROPERTY(QVariantList remoteHosts READ remoteHosts NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList mutedSessions READ mutedSessions NOTIFY sessionsChanged)
 
@@ -113,6 +126,24 @@ public:
     void setScrollMessages(bool on);
     bool copyOnSelect() const { return m_copyOnSelect; }
     void setCopyOnSelect(bool on);
+    bool keepEmptySessions() const { return m_keepEmpty; }
+    void setKeepEmptySessions(bool on);
+    int undoSeconds() const { return m_undoSecs; }
+    void setUndoSeconds(int seconds);
+    QVariantMap pairing() const { return m_pairing; }
+    QString pairingQr() const { return m_pairingQr; }
+    // Reads the pairing state again, such as the paired devices for Settings.
+    Q_INVOKABLE void refreshPairing();
+    // Lets one new device ask to pair, for five minutes, and makes the QR
+    // code it scans; closePairing() stops that early.
+    Q_INVOKABLE void openPairing();
+    Q_INVOKABLE void closePairing();
+    // Pairs the device that asked, or turns it away.
+    Q_INVOKABLE void answerPairing(bool allow);
+    Q_INVOKABLE void unpair(const QString &deviceId);
+    // Hangs up on a remote host and stops reconnecting to it, or connects
+    // again. Remembered across restarts, as Rex's Disconnect is.
+    Q_INVOKABLE void setHostConnected(const QString &hostKey, bool connected);
     QVariantList remoteHosts() const;
     QVariantList mutedSessions() const;
     // Removes a host from this machine's host list, as `rex hosts remove`.
@@ -212,9 +243,10 @@ signals:
     // for an image, a file URL to show it from (empty otherwise).
     void pathPreview(const QString &name, const QString &image, qreal x, qreal y);
     void pathPreviewHidden();
-    // Something was closed that undoClose() can bring back for kUndoSecs.
+    // Something was closed that undoClose() can bring back for undoSeconds.
     void closedForUndo(const QString &message);
     void shortcutsChanged();
+    void pairingChanged();
 
 private:
     struct Host {
@@ -225,6 +257,7 @@ private:
         QTimer *retry;
         QVariantList sessions;
         QString problem;  // why it has no sessions to show, or empty
+        bool paused = false;  // disconnected on purpose: no reconnecting
         // Every session's view, for the panes the sidebar lists under it.
         QHash<QString, QJsonObject> views;
     };
@@ -239,6 +272,25 @@ private:
     };
 
     Host *addHost(const QString &key, const QString &label, const QString &endpoint);
+    // Drops what a connection had: its sessions and, if it's the host on
+    // screen, the panes and streams, remembering the session to come back to.
+    void forgetHost(Host *host);
+    // Another client, such as `rex open`, asks orex to do one of its actions.
+    void performRequested(Host *host, const QJsonObject &request);
+    // Back to the pane focused before this one, in any tab or session of the
+    // host on screen, or forward again.
+    void navigate(bool back);
+    QString m_navBlock;     // where the last step landed, and when
+    qint64 m_navAt = 0;
+    qint64 m_navCursor = -1;  // the server's place in the history, to step on from
+    QList<QPair<QString, QString>> m_forward;  // session, block of each step back
+    QVariantMap m_pairing;
+    QString m_pairingQr;
+    QTimer m_pairingPoll;
+    void setPairing(const QJsonObject &status);
+    void pairingCall(const QString &method, const QJsonObject &args);
+    bool m_keepEmpty = false;
+    int m_undoSecs = 60;
     void refreshHosts();
     void setSessions(Host *host, const QJsonArray &sessions);
     void rebuildSessions();
@@ -280,7 +332,6 @@ private:
     // or the shell's title alone.
     QString headerName(const QString &blockId, const QString &title) const;
     QString headerDetail(const QString &blockId) const;
-    static constexpr int kUndoSecs = 60;
     Host *m_undoHost = nullptr;  // where the newest undoable close happened
     void onEvent(Host *host, const QJsonObject &event);
     void refreshSessions(Host *host);

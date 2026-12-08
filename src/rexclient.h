@@ -31,6 +31,9 @@ public:
     // succeeds, trying a bare host name's candidates in Rex's order. If none
     // does, or the address doesn't parse, emits closed() with the reasons.
     void open(const QString &address);
+    // Hangs up, and drops any connection attempt still under way. Unlike a
+    // lost connection, this doesn't emit closed().
+    void close();
     void call(const QString &method, const QJsonObject &payload, Callback done = {});
 
     // The endpoint the control connection reached, valid after ready().

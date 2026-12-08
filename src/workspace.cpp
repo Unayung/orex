@@ -1,11 +1,13 @@
 #include "workspace.h"
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
+#include <QImage>
 #include <QColor>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -23,6 +25,7 @@
 #include <QRegularExpression>
 #include <QUrl>
 #include <memory>
+#include <qrencode.h>
 
 #include "blockstream.h"
 #include "paneborder.h"
@@ -105,6 +108,11 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     m_activityBySession = QSettings().value("activity/bySession", false).toBool();
     m_activityIdle = QSettings().value("activity/idle", false).toBool();
     m_scrollMessages = QSettings().value("activity/scrollMessages", true).toBool();
+    m_keepEmpty = QSettings().value("sessions/keepEmpty", false).toBool();
+    m_undoSecs = qBound(0, QSettings().value("undo/seconds", 60).toInt(), 600);
+    // No event reports a device asking to pair, so look once a second while one may.
+    m_pairingPoll.setInterval(1000);
+    connect(&m_pairingPoll, &QTimer::timeout, this, &Workspace::refreshPairing);
     const QVariantMap seen = QSettings().value("activity/seen").toMap();
     for (auto it = seen.cbegin(); it != seen.cend(); ++it)
         m_seen.insert(it.key(), it.value().toString());
@@ -148,6 +156,7 @@ void Workspace::start(const QString &wanted) {
 
 Workspace::Host *Workspace::addHost(const QString &key, const QString &label, const QString &endpoint) {
     auto *host = new Host{key, label, endpoint, new RexClient(this), new QTimer(this), {}, tr("Connecting…"), {}};
+    host->paused = key != "local" && QSettings().value("hosts/disconnected").toStringList().contains(key);
     m_hosts.append(host);
     // A closed control connection means the server restarted or the machine
     // went away (a Mac asleep). Keep trying, gently for remote machines.
@@ -156,26 +165,13 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
     connect(host->retry, &QTimer::timeout, this, [host] { host->rex->open(host->endpoint); });
 
     connect(host->rex, &RexClient::serverEvent, this, [this, host](const QJsonObject &event) { onEvent(host, event); });
-    // Forgets what the connection had: its sessions and, for the session on
-    // screen, its panes and streams, coming back to it once reconnected.
-    auto forget = [this, host] {
-        host->sessions.clear();
-        rebuildSessions();
-        if (host != m_host)
-            return;
-        closeAllPanes();
-        if (!m_sessionId.isEmpty())
-            m_wanted = m_sessionId;
-        m_sessionId.clear();
-        m_view = {};
-        m_revision = -1;
-        emit currentSessionChanged();
-        emit viewChanged();
-    };
+    auto forget = [this, host] { forgetHost(host); };
     connect(host->rex, &RexClient::closed, this, [this, host, forget](const QString &reason) {
         // The server keeps a client whose connection dropped for a minute,
         // with its sessions, panes, and streams, so keep showing them until
         // the reconnect says whether it continued them.
+        if (host->paused)
+            return;
         host->problem = reason;
         rebuildSessions();
         if (host == m_host)
@@ -224,10 +220,71 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
         // `rex hosts` shows.
         if (host->key == "local")
             refreshHosts();
+        // What other clients may ask of orex: `rex open`, and $BROWSER, which
+        // Rex terminals set to rex-open, reach it through client.url.open.
+        host->rex->call("client.keymap", {{"server_actions", "none"}, {"actions", QJsonArray{QJsonObject{
+            {"name", "client.url.open"}, {"kind", "client"}, {"title", "Open URL"}, {"category", "App"},
+            {"description", "Opens a URL with the app this computer uses for it, such as the browser."},
+            {"args", QJsonObject{{"type", "object"}, {"required", QJsonArray{"url"}},
+                                 {"properties", QJsonObject{{"url", QJsonObject{{"type", "string"}}}}}}}}}}});
     });
     rebuildSessions();
-    host->rex->open(endpoint);
+    if (host->paused)
+        host->problem = tr("Disconnected");
+    else
+        host->rex->open(endpoint);
     return host;
+}
+
+void Workspace::forgetHost(Host *host) {
+    host->sessions.clear();
+    rebuildSessions();
+    if (host != m_host)
+        return;
+    closeAllPanes();
+    if (!m_sessionId.isEmpty())
+        m_wanted = m_sessionId;
+    m_sessionId.clear();
+    m_view = {};
+    m_revision = -1;
+    emit currentSessionChanged();
+    emit viewChanged();
+}
+
+void Workspace::setHostConnected(const QString &hostKey, bool connected) {
+    Host *host = hostByKey(hostKey);
+    if (!host || host->key != hostKey || host->key == "local" || host->paused == !connected)
+        return;
+    host->paused = !connected;
+    QStringList off = QSettings().value("hosts/disconnected").toStringList();
+    off.removeAll(hostKey);
+    if (host->paused)
+        off.append(hostKey);
+    if (off.isEmpty())
+        QSettings().remove("hosts/disconnected");
+    else
+        QSettings().setValue("hosts/disconnected", off);
+    if (host->paused) {
+        const bool onScreen = host == m_host;
+        host->retry->stop();
+        host->problem = tr("Disconnected");
+        // Its panes go back to Rex before the connection does.
+        forgetHost(host);
+        host->rex->close();
+        if (onScreen) {
+            // Show this machine instead of a session that can't come back yet.
+            m_host = nullptr;
+            m_rex = nullptr;
+            m_wanted.clear();
+            const QVariantList local = m_hosts.first()->sessions;
+            if (!local.isEmpty())
+                selectSession(local.first().toMap().value("session_id").toString());
+        }
+    } else {
+        host->problem = tr("Connecting…");
+        rebuildSessions();
+        host->rex->open(host->endpoint);
+    }
 }
 
 void Workspace::refreshHosts() {
@@ -544,7 +601,8 @@ void Workspace::rebuildSessions() {
     const QList<Host *> hosts = m_activityOnly ? QList<Host *>() : m_hosts;
     for (const Host *host : hosts) {
         list.append(QVariantMap{{"kind", "host"}, {"host", host->key}, {"host_label", host->label},
-                                {"session_id", ""}, {"label", host->label}, {"detail", host->problem}});
+                                {"session_id", ""}, {"label", host->label}, {"detail", host->problem},
+                                {"paused", host->paused}});
         int shown = 0;
         for (const QVariant &s : host->sessions) {
             QVariantMap row = s.toMap();
@@ -639,6 +697,7 @@ void Workspace::rebuildSessions() {
         if (host->sessions.isEmpty() || (shown == 0 && (m_activityOnly || !filter.isEmpty()))) {
             // The full reason goes in a tooltip; the row stays short.
             const QString label = !host->sessions.isEmpty() ? (m_activityOnly ? tr("No activity") : tr("No matches"))
+                                : host->paused ? tr("Disconnected")
                                 : host->problem.isEmpty() ? tr("No sessions")
                                 : host->problem == tr("Connecting…") ? host->problem
                                 : tr("Unreachable, retrying…");
@@ -736,9 +795,9 @@ void Workspace::fetchSessionView(Host *host, const QString &sessionId) {
                     [this, host, sessionId](const QJsonObject &view, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
-        // A session whose last tab just closed goes with it. One that was
-        // already empty when orex first saw it is left alone.
-        if (!host->views.value(sessionId).value("windows").toArray().isEmpty() &&
+        // A session whose last tab just closed goes with it, unless empty
+        // sessions are kept. One already empty when orex first saw it stays.
+        if (!m_keepEmpty && !host->views.value(sessionId).value("windows").toArray().isEmpty() &&
             view.value("windows").toArray().isEmpty())
             host->rex->call("session.destroy", {{"session_id", sessionId}});
         host->views.insert(sessionId, view);
@@ -1029,6 +1088,8 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
     const QJsonObject payload = event.value("payload").toObject();
     if (type == "hosts_changed" && host->key == "local") {
         refreshHosts();
+    } else if (type == "client_perform_requested") {
+        performRequested(host, payload);
     } else if (type == "session_created" || type == "session_moved") {
         refreshSessions(host);
     } else if (type == "session_destroyed") {
@@ -1175,10 +1236,7 @@ void Workspace::applyView(const QJsonObject &view) {
         return;
     m_revision = revision;
     m_view = view;
-    if (view.value("windows").toArray().isEmpty())
-        setStatus(tr("This session has no tabs. Press Ctrl+Shift+T for a new one."));
-    else if (m_status.startsWith(tr("This session has no tabs")))
-        setStatus(QString());
+    // An empty session says so in the middle of the window, with a New Tab button.
     emit viewChanged();
     layoutPanes();
     markSeen();
@@ -1523,7 +1581,8 @@ QVariantList Workspace::remoteHosts() const {
     for (const Host *host : m_hosts)
         if (host->key != "local")
             list.append(QVariantMap{{"key", host->key}, {"label", host->label}, {"endpoint", host->endpoint},
-                                    {"connected", host->problem.isEmpty()}, {"problem", host->problem}});
+                                    {"connected", !host->paused && host->problem.isEmpty()}, {"paused", host->paused},
+                                    {"problem", host->problem}});
     return list;
 }
 
@@ -1740,6 +1799,8 @@ QVariantList Workspace::actions() const {
         {"session.rename", QT_TR_NOOP("Rename Session…"), ""},
         {"session.close", QT_TR_NOOP("Close Session"), ""},
         {"undo.close", QT_TR_NOOP("Reopen Closed Pane, Tab, or Session"), "Ctrl+Shift+Z"},
+        {"navigate.back", QT_TR_NOOP("Navigate Back"), "Ctrl+Shift+Left"},
+        {"navigate.forward", QT_TR_NOOP("Navigate Forward"), "Ctrl+Shift+Right"},
         {"tab.new", QT_TR_NOOP("New Tab"), "Ctrl+Shift+T"},
         {"tab.next", QT_TR_NOOP("Next Tab"), "Ctrl+Tab"},
         {"tab.previous", QT_TR_NOOP("Previous Tab"), "Ctrl+Shift+Tab"},
@@ -1775,6 +1836,7 @@ QVariantList Workspace::actions() const {
         {"focus.follows_mouse", QT_TR_NOOP("Focus Follows Mouse: Turn On or Off"), ""},
         {"session.mute", QT_TR_NOOP("Mute or Unmute Session Notifications"), ""},
         {"host.add", QT_TR_NOOP("Add Remote Host…"), ""},
+        {"pair", QT_TR_NOOP("Pair iPhone or iPad…"), ""},
         {"settings", QT_TR_NOOP("Settings…"), "Ctrl+,"},
         {"font.bigger", QT_TR_NOOP("Bigger Text"), "Ctrl+="},
         {"font.smaller", QT_TR_NOOP("Smaller Text"), "Ctrl+-"},
@@ -1884,13 +1946,14 @@ void Workspace::closeTab(const QString &sessionId, const QString &windowId) {
     if (!host || windowId.isEmpty())
         return;
     // A session's last tab takes the session with it, and only a session
-    // closed with its tab still in it can come back.
-    if (host->views.value(sessionId).value("windows").toArray().size() <= 1)
+    // closed with its tab still in it can come back. Kept empty, it stays.
+    if (!m_keepEmpty && host->views.value(sessionId).value("windows").toArray().size() <= 1)
         return closeSession(sessionId);
     m_undoHost = host;
     host->rex->call("session.close_window",
-                    {{"session_id", sessionId}, {"window_id", windowId}, {"undoable_for_secs", kUndoSecs}});
-    emit closedForUndo(tr("Tab closed"));
+                    {{"session_id", sessionId}, {"window_id", windowId}, {"undoable_for_secs", m_undoSecs}});
+    if (m_undoSecs > 0)
+        emit closedForUndo(tr("Tab closed"));
 }
 
 void Workspace::closeSession(const QString &sessionId) {
@@ -1898,12 +1961,13 @@ void Workspace::closeSession(const QString &sessionId) {
     if (!host)
         return;
     m_undoHost = host;
-    host->rex->call("session.destroy", {{"session_id", sessionId}, {"undoable_for_secs", kUndoSecs}},
+    host->rex->call("session.destroy", {{"session_id", sessionId}, {"undoable_for_secs", m_undoSecs}},
                     [this](const QJsonObject &, const QJsonObject &error) {
         if (!error.isEmpty())
             flashStatus(tr("Couldn't close the session: %1").arg(error.value("message").toString()));
     });
-    emit closedForUndo(tr("Session closed"));
+    if (m_undoSecs > 0)
+        emit closedForUndo(tr("Session closed"));
 }
 
 void Workspace::undoClose() {
@@ -2006,6 +2070,8 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
         return newSession(m_host ? m_host->key : QString());
     if (id == "undo.close")
         return undoClose();
+    if (id == "navigate.back" || id == "navigate.forward")
+        return navigate(id == "navigate.back");
     if (!m_rex || (m_sessionId.isEmpty() && id != "session.new"))
         return;
     const QString session = m_sessionId;
@@ -2064,8 +2130,9 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
         });
     } else if (id == "pane.close") {
         m_undoHost = m_host;
-        call("block.close", {{"session_id", session}, {"block_id", block}, {"undoable_for_secs", kUndoSecs}});
-        emit closedForUndo(tr("Pane closed"));
+        call("block.close", {{"session_id", session}, {"block_id", block}, {"undoable_for_secs", m_undoSecs}});
+        if (m_undoSecs > 0)
+            emit closedForUndo(tr("Pane closed"));
     } else if (id == "pane.close_others") {
         for (const auto &[other, r] : std::as_const(m_placed))
             if (other != block)
@@ -2404,4 +2471,207 @@ void Workspace::showPathPreview() {
         emit pathPreview(name, file.isEmpty() ? QString() : QUrl::fromLocalFile(file).toString(), m_previewAt.x(),
                          m_previewAt.y());
     });
+}
+
+void Workspace::setKeepEmptySessions(bool on) {
+    if (on == m_keepEmpty)
+        return;
+    m_keepEmpty = on;
+    QSettings().setValue("sessions/keepEmpty", on);
+    emit settingsChanged();
+}
+
+void Workspace::setUndoSeconds(int seconds) {
+    seconds = qBound(0, seconds, 600);
+    if (seconds == m_undoSecs)
+        return;
+    m_undoSecs = seconds;
+    QSettings().setValue("undo/seconds", seconds);
+    emit settingsChanged();
+}
+
+void Workspace::performRequested(Host *host, const QJsonObject &request) {
+    // The caller waits for the answer, and so does every later request to
+    // orex, so answer before anything slow.
+    auto reply = [rex = QPointer<RexClient>(host->rex), callId = request.value("call_id").toString()](
+                     const QString &code = {}, const QString &message = {}) {
+        if (!rex)
+            return;
+        QJsonObject answer{{"call_id", callId}};
+        if (code.isEmpty())
+            answer.insert("result", QJsonValue::Null);
+        else
+            answer.insert("error", QJsonObject{{"code", code}, {"message", message}});
+        rex->call("client.reply", answer);
+    };
+    const QString action = request.value("action").toString();
+    if (action != "client.url.open")
+        return reply("not_supported", tr("orex has no action %1").arg(action));
+    const QUrl url(request.value("args").toObject().value("url").toString());
+    if (QStringList{"http", "https", "mailto"}.contains(url.scheme())) {
+        QDesktopServices::openUrl(url);
+        return reply();
+    }
+    if (!url.isLocalFile())
+        return reply("refused", tr("orex opens web, mail, and file links only"));
+    // A link from afar doesn't get to run anything here.
+    auto runnable = [](const QString &file) {
+        const QFileInfo info(file);
+        return info.suffix().compare("desktop", Qt::CaseInsensitive) == 0 || (info.isFile() && info.isExecutable());
+    };
+    const QString name = url.fileName();
+    if (host->key == "local") {
+        if (runnable(url.toLocalFile()))
+            return reply("refused", tr("%1 could run a program, so orex won't open it").arg(name));
+        QDesktopServices::openUrl(url);
+        return reply();
+    }
+    // Another machine's file comes over first, through the terminal that asked.
+    reply();
+    flashStatus(tr("Opening %1…").arg(name));
+    BlockStream::download(host->rex, this, request.value("session_id").toString(), request.value("block_id").toString(),
+                          url.toLocalFile(), [this, name, runnable](const QString &file, const QString &error) {
+        if (!error.isEmpty())
+            return flashStatus(tr("Couldn't open %1: %2").arg(name, error));
+        if (runnable(file))
+            return flashStatus(tr("%1 could run a program, so orex didn't open it").arg(name));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(file));
+    });
+}
+
+void Workspace::navigate(bool back) {
+    RexClient *rex = m_rex ? m_rex : m_hosts.isEmpty() ? nullptr : m_hosts.first()->rex;
+    if (!rex)
+        return;
+    // Pressed again where the last step landed (or before the view caught up
+    // with it), it goes on; anywhere else, it starts over from here.
+    const bool going = !m_navBlock.isEmpty() &&
+                       (focusedBlock() == m_navBlock || QDateTime::currentMSecsSinceEpoch() - m_navAt < 1500);
+    if (!going) {
+        m_forward.clear();
+        m_navCursor = -1;
+    }
+    m_navAt = QDateTime::currentMSecsSinceEpoch();
+    if (!back) {
+        if (m_forward.isEmpty())
+            return flashStatus(tr("Nothing to go forward to"));
+        const auto [session, block] = m_forward.takeLast();
+        m_navBlock = block;
+        // Focusing it is a new step in the server's history, so Back starts
+        // from there again.
+        m_navCursor = -1;
+        return focusPane(session, block);
+    }
+    QJsonObject args;
+    if (m_navCursor >= 0)
+        args.insert("cursor", m_navCursor);
+    const QPair<QString, QString> here{m_sessionId, focusedBlock()};
+    rex->call("focus_history.reverse", args, [this, here](const QJsonObject &result, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return flashStatus(error.value("message").toString());
+        if (!result.value("reversed").toBool())
+            return flashStatus(tr("Nothing to go back to"));
+        if (!here.second.isEmpty())
+            m_forward.append(here);
+        m_navCursor = result.value("cursor").toInteger();
+        m_navBlock = result.value("block_id").toString();
+        m_navAt = QDateTime::currentMSecsSinceEpoch();
+        // The server has moved focus, and switched that session's tab; a
+        // session that isn't on screen still has to be shown.
+        const QString session = result.value("session_id").toString();
+        if (session != m_sessionId)
+            selectSession(session);
+    });
+}
+
+// A QR code for text, as a PNG data URL: dark modules on white, with the
+// quiet zone scanners need.
+static QString qrDataUrl(const QString &text) {
+    QRcode *code = QRcode_encodeString(text.toUtf8().constData(), 0, QR_ECLEVEL_M, QR_MODE_8, 1);
+    if (!code)
+        return {};
+    constexpr int quiet = 4;
+    QImage image(code->width + 2 * quiet, code->width + 2 * quiet, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    for (int y = 0; y < code->width; ++y)
+        for (int x = 0; x < code->width; ++x)
+            if (code->data[y * code->width + x] & 1)
+                image.setPixel(x + quiet, y + quiet, qRgb(0, 0, 0));
+    QRcode_free(code);
+    QByteArray png;
+    QBuffer buffer(&png);
+    image.scaled(image.width() * 8, image.height() * 8).save(&buffer, "PNG");
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+}
+
+void Workspace::setPairing(const QJsonObject &status) {
+    m_pairing = status.toVariantMap();
+    if (!m_pairing.contains("state"))
+        m_pairing.insert("state", "off");
+    // The link is good only while a device may ask; then it goes.
+    if (!m_pairing.contains("open_until")) {
+        m_pairingQr.clear();
+        m_pairingPoll.stop();
+    }
+    emit pairingChanged();
+}
+
+void Workspace::refreshPairing() {
+    // Only this machine's server pairs, and only over its own socket.
+    Host *local = m_hosts.value(0);
+    if (!local)
+        return;
+    local->rex->call("server.status", {}, [this](const QJsonObject &result, const QJsonObject &error) {
+        if (error.isEmpty())
+            setPairing(result.value("pairing").toObject());
+    });
+}
+
+void Workspace::openPairing() {
+    Host *local = m_hosts.value(0);
+    if (!local)
+        return;
+    m_pairing.insert("state", "starting");
+    m_pairing.remove("error");
+    emit pairingChanged();
+    // Coming online can take the server up to 30 seconds.
+    local->rex->call("server.pairing.open", {}, [this](const QJsonObject &result, const QJsonObject &error) {
+        if (!error.isEmpty()) {
+            m_pairing.insert("state", "off");
+            m_pairing.insert("error", error.value("message").toString());
+            return emit pairingChanged();
+        }
+        m_pairingQr = qrDataUrl(result.value("link").toString());
+        setPairing(result.value("pairing").toObject());
+        m_pairingPoll.start();
+    });
+}
+
+void Workspace::pairingCall(const QString &method, const QJsonObject &args) {
+    Host *local = m_hosts.value(0);
+    if (!local)
+        return;
+    local->rex->call(method, args, [this](const QJsonObject &result, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return flashStatus(error.value("message").toString());
+        setPairing(result.value("pairing").toObject());
+    });
+}
+
+void Workspace::closePairing() {
+    if (m_pairing.contains("open_until"))
+        pairingCall("server.pairing.close", {});
+    m_pairingQr.clear();
+    m_pairingPoll.stop();
+    emit pairingChanged();
+}
+
+void Workspace::answerPairing(bool allow) {
+    const QString device = m_pairing.value("request").toMap().value("device_id").toString();
+    if (!device.isEmpty())
+        pairingCall(allow ? "server.pairing.confirm" : "server.pairing.reject", {{"device_id", device}});
+}
+
+void Workspace::unpair(const QString &deviceId) {
+    pairingCall("server.pairing.remove", {{"device_id", deviceId}});
 }

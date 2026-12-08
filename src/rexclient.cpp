@@ -80,6 +80,16 @@ void RexClient::open(const QString &address) {
 
 RexClient::~RexClient() { stopTunnel(); }
 
+void RexClient::close() {
+    ++m_generation;
+    m_candidates.clear();
+    m_ws.close();
+    stopTunnel();
+    m_opened = m_live = false;
+    for (const Callback &done : std::exchange(m_pending, {}))
+        done({}, lostError());
+}
+
 void RexClient::stopTunnel() {
     if (!m_tunnel)
         return;

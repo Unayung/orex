@@ -45,6 +45,10 @@ public:
     // done with its local path, or with why it couldn't. A relative path is
     // relative to where the terminal's program runs, as agents print them.
     void download(const QString &path, std::function<void(const QString &file, const QString &error)> done);
+    // The same for any block of an attached session, streamed or not, such
+    // as one whose program asked orex to open a file with `rex open`.
+    static void download(RexClient *rex, QObject *context, const QString &sessionId, const QString &blockId,
+                         const QString &path, std::function<void(const QString &file, const QString &error)> done);
 
     QString blockId() const { return m_blockId; }
     // Whether the stream ended for good, rather than dropped and resumed, so

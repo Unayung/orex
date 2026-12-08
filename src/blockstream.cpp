@@ -327,20 +327,25 @@ void BlockStream::upload(const QStringList &paths) {
 }
 
 void BlockStream::download(const QString &path, std::function<void(const QString &, const QString &)> done) {
+    download(m_rex, this, m_sessionId, m_blockId, path, std::move(done));
+}
+
+void BlockStream::download(RexClient *rex, QObject *context, const QString &sessionId, const QString &blockId,
+                           const QString &path, std::function<void(const QString &, const QString &)> done) {
     // One folder per pane and path, so two files with the same name don't
     // overwrite each other. ponytail: versions are kept for this run only; a
     // restart fetches each file once more.
     static QHash<QString, QString> versions;
-    const QString key = m_blockId + '|' + path;
+    const QString key = blockId + '|' + path;
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/downloads/" +
                         QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
     const QString file = dir + '/' + QFileInfo(path).fileName();
     QJsonObject args{{"ref", "download:" + QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"path", path}};
     if (versions.contains(key) && QFile::exists(file))
         args["if_none_match"] = versions.value(key);
-    m_rex->call("com.superlogical.terminal.download_begin",
-                {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", args}},
-                [this, key, dir, file, done](const QJsonObject &result, const QJsonObject &error) {
+    rex->call("com.superlogical.terminal.download_begin",
+              {{"session_id", sessionId}, {"block_id", blockId}, {"args", args}},
+              [rex, context = QPointer<QObject>(context), key, dir, file, done](const QJsonObject &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return done({}, error.value("message").toString());
         if (result.value("not_modified").toBool())
@@ -350,7 +355,9 @@ void BlockStream::download(const QString &path, std::function<void(const QString
         const QString version = result.value("version").toString();
         // The terminal stream's handshake; then the file's bytes. How it ends
         // isn't written down: an empty message, as uploads end, or a close.
-        auto *ws = new WsClient(this);
+        if (!context)
+            return;
+        auto *ws = new WsClient(context);
         auto bytes = std::make_shared<QByteArray>();
         auto welcomed = std::make_shared<bool>(false);
         auto finished = std::make_shared<bool>(false);
@@ -388,6 +395,6 @@ void BlockStream::download(const QString &path, std::function<void(const QString
             finish(*welcomed && status == 1000 ? QString() : QObject::tr("it stopped partway (%1)").arg(status));
             ws->deleteLater();
         });
-        m_rex->openData(*ws, "/api/data", "rex.data.bytes.v1");
+        rex->openData(*ws, "/api/data", "rex.data.bytes.v1");
     });
 }

@@ -67,6 +67,7 @@ ApplicationWindow {
         else if (id === "sidebar.filter") { sidebar.open = true; filterField.forceActiveFocus() }
         else if (id === "host.add") addHost.begin()
         else if (id === "settings") settingsPanel.open()
+        else if (id === "pair") pairDialog.begin()
         else if (id === "undo.close") { undoToast.shown = false; backend.undoClose() }
         else if (id === "tab.rename") rename.ask(id, qsTr("Rename Tab"), backend.windows.find(w => w.window_id === backend.activeWindow)?.label ?? "")
         else if (id === "session.rename") rename.ask(id, qsTr("Rename Session"), backend.sessions.find(s => s.session_id === backend.currentSession)?.label ?? "")
@@ -276,6 +277,7 @@ ApplicationWindow {
                             tip: qsTr("Host")
                             onClicked: {
                                 hostMenu.hostKey = row.modelData.host
+                                hostMenu.paused = row.modelData.paused ?? false
                                 hostMenu.popup(hostMore, 0, hostMore.height)
                             }
                         }
@@ -1616,10 +1618,19 @@ ApplicationWindow {
     Menu {
         id: hostMenu
         property string hostKey
+        property bool paused
         background: MenuBackground {}
         MenuItem {
             text: qsTr("New Session") + "  (Ctrl+Shift+N)"
+            enabled: !hostMenu.paused
             onTriggered: backend.newSession(hostMenu.hostKey)
+        }
+        // This machine's own server can't be hung up on.
+        MenuItem {
+            visible: hostMenu.hostKey !== "local"
+            height: visible ? implicitHeight : 0
+            text: hostMenu.paused ? qsTr("Connect") : qsTr("Disconnect")
+            onTriggered: backend.setHostConnected(hostMenu.hostKey, hostMenu.paused)
         }
     }
 
@@ -1676,6 +1687,7 @@ ApplicationWindow {
     Popup {
         id: settingsPanel
         anchors.centerIn: Overlay.overlay
+        onOpened: backend.refreshPairing()
         width: Math.min(600, window.width - 80)
         height: Math.min(700, window.height - 80)
         modal: true
@@ -1757,6 +1769,8 @@ ApplicationWindow {
             property int from
             property int to
             property int step: 1
+            // How the value reads, such as "Off" for 0.
+            property var format: v => v
             signal moved(int value)
             anchors.verticalCenter: parent ? parent.verticalCenter : undefined
             width: 108
@@ -1765,7 +1779,7 @@ ApplicationWindow {
             color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06)
             border.color: window.hairline
             StepButton { stepper: stepper; anchors.left: parent.left; glyph: "−"; delta: -stepper.step }
-            Label { anchors.centerIn: parent; text: stepper.value; font.pixelSize: 13; font.weight: Font.DemiBold }
+            Label { anchors.centerIn: parent; text: stepper.format(stepper.value); font.pixelSize: 13; font.weight: Font.DemiBold }
             StepButton { stepper: stepper; anchors.right: parent.right; glyph: "+"; delta: stepper.step }
         }
         component SmallButton: Button {
@@ -1865,6 +1879,21 @@ ApplicationWindow {
                             note: qsTr("Selected text always goes to the primary selection for middle-click paste.")
                             Switch { checked: backend.copyOnSelect; onToggled: backend.copyOnSelect = checked }
                         }
+                        SettingRow {
+                            text: qsTr("Keep a session when its last tab closes")
+                            note: qsTr("Off, closing a session's last tab, or its program ending, closes the session too.")
+                            Switch { checked: backend.keepEmptySessions; onToggled: backend.keepEmptySessions = checked }
+                        }
+                        SettingRow {
+                            text: qsTr("Undo Close")
+                            note: qsTr("How long Ctrl+Shift+Z can bring back a closed pane, tab, or session.")
+                            Stepper {
+                                from: 0; to: 600; step: 30
+                                value: backend.undoSeconds
+                                format: v => v === 0 ? qsTr("Off") : v % 60 === 0 ? qsTr("%1 min").arg(v / 60) : qsTr("%1 s").arg(v)
+                                onMoved: v => backend.undoSeconds = v
+                            }
+                        }
                     }
 
                     Group {
@@ -1881,14 +1910,18 @@ ApplicationWindow {
                                     Rectangle {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 8; height: 8; radius: 4
-                                        color: modelData.connected ? theme.green : theme.red
+                                        color: modelData.connected ? theme.green : modelData.paused ? window.hairline : theme.red
                                     }
                                     Label {
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: modelData.connected ? qsTr("Connected") : qsTr("Not connected")
+                                        text: modelData.connected ? qsTr("Connected") : modelData.paused ? qsTr("Disconnected") : qsTr("Not connected")
                                         font.pixelSize: 12
                                         opacity: 0.6
                                     }
+                                }
+                                SmallButton {
+                                    text: modelData.paused ? qsTr("Connect") : qsTr("Disconnect")
+                                    onClicked: backend.setHostConnected(modelData.key, modelData.paused)
                                 }
                                 SmallButton { text: qsTr("Remove"); onClicked: backend.removeRemoteHost(modelData.key) }
                             }
@@ -1897,6 +1930,25 @@ ApplicationWindow {
                             text: backend.remoteHosts.length === 0 ? qsTr("No remote hosts") : qsTr("Another machine")
                             note: qsTr("A Rex server on your tailnet, such as a Mac running Rex.")
                             SmallButton { text: qsTr("Add…"); highlighted: true; onClicked: { settingsPanel.close(); addHost.begin() } }
+                        }
+                    }
+
+                    Group {
+                        title: qsTr("iPhone and iPad")
+                        Repeater {
+                            model: backend.pairing.devices ?? []
+                            delegate: SettingRow {
+                                required property var modelData
+                                text: modelData.name ?? qsTr("Unnamed device")
+                                note: (modelData.connected ? qsTr("Connected now") + " · " : "")
+                                      + qsTr("Paired %1").arg(new Date(modelData.paired_at ?? "").toLocaleDateString(Qt.locale(), Locale.ShortFormat))
+                                SmallButton { text: qsTr("Unpair"); onClicked: backend.unpair(modelData.id) }
+                            }
+                        }
+                        SettingRow {
+                            text: qsTr("Pair a device")
+                            note: qsTr("Rex for iOS scans a code from here to reach this machine's sessions.")
+                            SmallButton { text: qsTr("Pair…"); highlighted: true; onClicked: { settingsPanel.close(); pairDialog.begin() } }
                         }
                     }
 
@@ -1998,6 +2050,96 @@ ApplicationWindow {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Shows this machine's pairing code for Rex for iOS, then the device that
+    // scanned it, to pair once it shows the same six digits.
+    Popup {
+        id: pairDialog
+        property bool allowed: false
+        readonly property var pairing: backend.pairing
+        readonly property string phase: (pairing.error ?? "").length > 0 ? "error"
+                                       : pairing.request ? "request"
+                                       : backend.pairingQr.length > 0 ? "code"
+                                       : pairing.state === "starting" ? "starting"
+                                       : allowed ? "paired" : "expired"
+        function begin() { allowed = false; open(); backend.openPairing() }
+        onClosed: backend.closePairing()
+        anchors.centerIn: Overlay.overlay
+        width: 380
+        modal: true
+        Overlay.modal: Rectangle { color: "#99000000" }
+        padding: 22
+        background: Rectangle { color: window.chrome; radius: 14; border.color: window.hairline }
+        ColumnLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            spacing: 14
+            Label { text: qsTr("Pair iPhone or iPad"); font.pixelSize: 18; font.weight: Font.DemiBold }
+            BusyIndicator {
+                visible: pairDialog.phase === "starting"
+                running: visible
+                Layout.alignment: Qt.AlignHCenter
+            }
+            Image {
+                visible: pairDialog.phase === "code"
+                source: backend.pairingQr
+                smooth: false
+                Layout.preferredWidth: 288
+                Layout.preferredHeight: 288
+                Layout.alignment: Qt.AlignHCenter
+            }
+            Label {
+                visible: pairDialog.phase === "request"
+                text: qsTr("%1 wants to pair.").arg(pairDialog.pairing.request?.name ?? qsTr("A device"))
+                font.pixelSize: 14
+            }
+            Label {
+                visible: pairDialog.phase === "request"
+                text: (pairDialog.pairing.request?.code ?? "").replace(/^(\d{3})(\d{3})$/, "$1 $2")
+                font.pixelSize: 34
+                font.family: "monospace"
+                font.weight: Font.DemiBold
+                Layout.alignment: Qt.AlignHCenter
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.7
+                text: ({
+                    starting: qsTr("Getting this machine ready to pair. That can take up to 30 seconds."),
+                    code: qsTr("In Rex for iOS, add a host and scan this code. It lets one device ask to pair, for five minutes."),
+                    request: qsTr("Pair only if the device shows the same code."),
+                    paired: qsTr("Paired. The device can reach this machine's sessions now."),
+                    expired: qsTr("The code has run out."),
+                    error: pairDialog.pairing.error ?? ""
+                })[pairDialog.phase]
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    flat: true
+                    text: pairDialog.phase === "request" ? qsTr("Turn Away")
+                        : pairDialog.phase === "paired" ? qsTr("Done")
+                        : pairDialog.phase === "starting" || pairDialog.phase === "code" ? qsTr("Cancel") : qsTr("Close")
+                    onClicked: pairDialog.phase === "request" ? backend.answerPairing(false) : pairDialog.close()
+                }
+                Button {
+                    visible: pairDialog.phase === "request" || pairDialog.phase === "expired" || pairDialog.phase === "error"
+                    highlighted: true
+                    text: pairDialog.phase === "request" ? qsTr("Pair") : qsTr("New Code")
+                    onClicked: {
+                        if (pairDialog.phase === "request") {
+                            pairDialog.allowed = true
+                            backend.answerPairing(true)
+                        } else {
+                            backend.openPairing()
                         }
                     }
                 }

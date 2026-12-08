@@ -34,7 +34,9 @@ be `https://`, as Rex's Tailscale and login servers give, or
 `ssh://[USER@]HOST[:PORT]`, the way the rex CLI takes it: orex runs your own
 `ssh`, so `~/.ssh/config` aliases, keys, and the agent apply, starts the Rex
 server over there if it isn't running, and forwards its socket. ssh has to log
-in without asking for a password.
+in without asking for a password. A host's ⋯ menu, or Settings › Remote
+hosts, can disconnect it, as when that machine is asleep; orex stops trying to
+reach it until you connect it again, also after a restart.
 
 When orex shows a pane, it becomes the pane's owner, so the pane takes the size of
 orex's window. The Mac app's view of that pane is resized until orex closes and gives
@@ -57,6 +59,7 @@ Ctrl+Shift+P lists every action with its key, so you can search for one.
 | Ctrl+Shift+Down / Ctrl+Shift+Up | Next / previous session |
 | Ctrl+Shift+T / Ctrl+Shift+N | New tab / new session |
 | Ctrl+Shift+Z | Reopen the pane, tab, or session you just closed |
+| Ctrl+Shift+Left / Ctrl+Shift+Right | Back to the pane you were in before, in any tab or session, and forward again |
 | Ctrl+Alt+F | Filter the tabs in the session list |
 | Ctrl+Shift+. | Turn Activity on or off |
 
@@ -105,7 +108,10 @@ label the server holds.
 The + at the end of the tab bar opens a tab, the + on a session's heading
 opens one there, and New Session in a machine's ⋯ menu starts a session on
 it. Close a tab with its ×, a middle click, or its menu; a closed pane, tab,
-or session can be brought back for a minute with Undo or Ctrl+Shift+Z.
+or session can be brought back for a minute with Undo or Ctrl+Shift+Z
+(Settings › Behavior › Undo Close sets how long, up to 10 minutes, or turns it
+off). Closing a session's last tab closes the session, unless "Keep a session
+when its last tab closes" is on; then it stays, empty, with a New Tab button.
 
 The focused pane's header, or the one under the pointer, has buttons to split
 it right or down, float it, zoom it, and close it, as Rex's pane headers do.
@@ -114,6 +120,11 @@ that pane. Click a pane to focus it. Everything else goes to the program in the 
 Right-click a session or tab in the list, or a tab in the tab bar, to rename it.
 
 Click a link that a program marks as one (OSC 8) to open it in your browser.
+`rex open URL-or-file`, and programs that open a browser through `$BROWSER`
+(Rex terminals set it to `rex-open`), open it on the machine orex runs on: a
+web or mail link in your browser, a file in the desktop's app for it, fetched
+first if it's on another host. orex won't open a file that could run a
+program, such as a script or a `.desktop` file.
 Point at a file path a program printed, such as an agent's `docs/report.md`,
 and it's underlined, with a look at it if it's an image; click it to fetch it
 from the pane's machine, so a pane on another host works too, and open it with
@@ -138,8 +149,14 @@ border between two panes to resize them.
 
 The gear at the bottom of the session list (or Ctrl+,) opens every setting:
 text size, list width, generated titles, focus following the mouse, desktop
-notifications, copying selections to the clipboard, remote hosts, muted
+notifications, copying selections to the clipboard, keeping empty sessions,
+how long Undo Close lasts, remote hosts, pairing an iPhone or iPad, muted
 sessions, and keyboard shortcuts. Changes apply right away.
+
+Pair… under iPhone and iPad shows a code for Rex for iOS to scan. When the
+device asks to pair, orex shows its six digits; pair it if the device shows the
+same ones. Paired devices are listed there, each with Unpair. Only this
+machine's server pairs, so the code is for this machine.
 
 ![The settings panel](docs/settings.png)
 
@@ -154,8 +171,8 @@ rounding. Without Omarchy, orex uses a dark default.
 
 ## Build
 
-orex needs Qt 6 (base, declarative, wayland) and libghostty-vt 1.0 or later
-(the `libghostty-vt` package).
+orex needs Qt 6 (base, declarative, wayland), libghostty-vt 1.0 or later
+(the `libghostty-vt` package), and libqrencode (the `qrencode` package).
 
 ```sh
 bin/build           # build/orex
@@ -165,7 +182,8 @@ bin/install         # builds the package and installs it, so orex is in the laun
 ## Not yet
 
 Kitty images, rectangular selection, a scrollbar, and resizing panes from the
-keyboard.
+keyboard. orex doesn't forward ports, so a localhost link that `rex open`
+sends from another host may not reach that host.
 
 ## Agent icons
 
