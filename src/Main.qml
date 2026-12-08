@@ -453,12 +453,15 @@ ApplicationWindow {
                                     id: msgText
                                     readonly property real overflow: Math.max(0, implicitWidth + 16 - parent.width)
                                     x: 8
+                                    // Not scrolling, a long message ends in an ellipsis.
+                                    width: backend.scrollMessages ? implicitWidth : parent.width - 16
+                                    elide: backend.scrollMessages ? Text.ElideNone : Text.ElideRight
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: row.modelData.msg ?? ""
                                     font.pixelSize: 11
                                     color: theme.foreground
                                     SequentialAnimation on x {
-                                        running: msgText.overflow > 0 && row.hasMsg
+                                        running: backend.scrollMessages && msgText.overflow > 0 && row.hasMsg
                                         loops: Animation.Infinite
                                         PauseAnimation { duration: 1500 }
                                         NumberAnimation { from: 8; to: 8 - msgText.overflow; duration: msgText.overflow * 30 }
@@ -1837,6 +1840,11 @@ ApplicationWindow {
                             text: qsTr("Include idle processes")
                             note: qsTr("Keep programs that report they're idle in Activity.")
                             Switch { checked: backend.activityIdle; onToggled: backend.activityIdle = checked }
+                        }
+                        SettingRow {
+                            text: qsTr("Scroll long messages")
+                            note: qsTr("Off, a program's message that doesn't fit ends in an ellipsis.")
+                            Switch { checked: backend.scrollMessages; onToggled: backend.scrollMessages = checked }
                         }
                     }
 

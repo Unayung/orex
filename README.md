@@ -90,7 +90,8 @@ whose program reports a status, grouped as Rex groups it by priority: Blocked,
 Done, then Working. A finished program stays under Done until you visit its pane,
 as in Rex, and comes back when it finishes again. Each row names its session and
 shows the program's message,
-scrolling when it's long. The menu next to the eye groups by session instead and
+scrolling when it's long (Settings › Activity › Scroll long messages turns that
+off). The menu next to the eye groups by session instead and
 includes idle programs; both are in Settings › Activity too.
 
 Tabs and pane headers are named the way Rex names them: a tab you or an agent

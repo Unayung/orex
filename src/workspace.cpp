@@ -104,6 +104,7 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     m_preferGenerated = QSettings().value("preferGeneratedTitles", true).toBool();
     m_activityBySession = QSettings().value("activity/bySession", false).toBool();
     m_activityIdle = QSettings().value("activity/idle", false).toBool();
+    m_scrollMessages = QSettings().value("activity/scrollMessages", true).toBool();
     const QVariantMap seen = QSettings().value("activity/seen").toMap();
     for (auto it = seen.cbegin(); it != seen.cend(); ++it)
         m_seen.insert(it.key(), it.value().toString());
@@ -463,6 +464,14 @@ void Workspace::setActivityIdle(bool on) {
     QSettings().setValue("activity/idle", on);
     rebuildSessions();
     emit sessionsChanged();
+}
+
+void Workspace::setScrollMessages(bool on) {
+    if (on == m_scrollMessages)
+        return;
+    m_scrollMessages = on;
+    QSettings().setValue("activity/scrollMessages", on);
+    emit settingsChanged();
 }
 
 void Workspace::toggleCollapsed(const QString &hostKey, const QString &sessionId) {

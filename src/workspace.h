@@ -75,6 +75,7 @@ class Workspace : public QObject {
     // Activity grouped by session instead of by priority, and with idle programs.
     Q_PROPERTY(bool activityBySession READ activityBySession WRITE setActivityBySession NOTIFY sessionsChanged)
     Q_PROPERTY(bool activityIdle READ activityIdle WRITE setActivityIdle NOTIFY sessionsChanged)
+    Q_PROPERTY(bool scrollMessages READ scrollMessages WRITE setScrollMessages NOTIFY settingsChanged)
     Q_PROPERTY(QVariantList remoteHosts READ remoteHosts NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList mutedSessions READ mutedSessions NOTIFY sessionsChanged)
 
@@ -108,6 +109,8 @@ public:
     void setActivityBySession(bool on);
     bool activityIdle() const { return m_activityIdle; }
     void setActivityIdle(bool on);
+    bool scrollMessages() const { return m_scrollMessages; }
+    void setScrollMessages(bool on);
     bool copyOnSelect() const { return m_copyOnSelect; }
     void setCopyOnSelect(bool on);
     QVariantList remoteHosts() const;
@@ -253,6 +256,7 @@ private:
     bool m_activityOnly = false;
     bool m_activityBySession = false;
     bool m_activityIdle = false;
+    bool m_scrollMessages = true;
     // Finished programs you've visited: block -> the report's updated_at.
     // ponytail: never pruned; entries are tiny, prune if it ever grows large.
     QHash<QString, QString> m_seen;
