@@ -568,6 +568,33 @@ void Workspace::rebuildSessions() {
                 const QString title = parts.at(1).isEmpty() ? parts.at(0) : parts.at(0) + ' ' + parts.at(1);
                 if (m_activityOnly && (tabStatus.isEmpty() || tabStatus == "idle"))
                     continue;
+                // A tab of several panes lists each pane instead, so every
+                // agent's task shows, as Rex's Activity lists pane rows.
+                if (panes > 1) {
+                    const QString focused = current ? focusedBlock() : QString();
+                    for (const QJsonValue &l : window.value("layers").toArray())
+                        for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
+                            const QString blockId = b.toObject().value("block_id").toString();
+                            QString paneName = paneTitle(host, blockId);
+                            if (paneName.isEmpty())
+                                paneName = b.toObject().value("label").toString();
+                            if (!filter.isEmpty() && !sessionMatches && !paneName.contains(filter, Qt::CaseInsensitive))
+                                continue;
+                            // A title the program set says nothing of where it
+                            // runs, and agents on one task share a title.
+                            const bool generated = (m_preferGenerated || m_titles.value(blockId).isEmpty())
+                                                   && !programName(blockId).isEmpty();
+                            tabs.append(QVariantMap{{"kind", "pane"}, {"session_id", sessionId}, {"block_id", blockId},
+                                                    {"window_id", window.value("window_id").toString()},
+                                                    {"title", paneName}, {"where", generated ? QString() : shortDir(host, blockId)},
+                                                    {"msg", m_programs.value(blockId).msg},
+                                                    {"icons", QVariantList{agentIcon(m_agents.value(blockId))}},
+                                                    {"status", statusOf(blockId)}, {"rang", m_bells.contains(blockId)},
+                                                    {"focused", blockId == focused},
+                                                    {"host", host->key}, {"host_label", host->label}});
+                        }
+                    continue;
+                }
                 if (!filter.isEmpty() && !sessionMatches && !title.contains(filter, Qt::CaseInsensitive))
                     continue;
                 tabs.append(QVariantMap{{"kind", "tab"}, {"session_id", sessionId},

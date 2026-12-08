@@ -80,8 +80,10 @@ machine, orex and irex share one list of muted sessions and panes. Ctrl+Shift+A 
 on every host, the ones that need you first; pick one to go there.
 
 The session list works like Rex's sidebar: each machine, its sessions as
-headings, and each session's tabs on one card, a row per tab with up to three
-of its panes' icons stacked. A session folds with its chevron, and orex
+headings, and each session's tabs on one card, a row per tab. A tab split into
+several panes gets a row per pane instead, so every agent's task shows; when
+shell titles are preferred, each such row adds its directory, since agents on
+one task can share a title. A session folds with its chevron, and orex
 remembers which are folded. The field at the bottom filters tabs by title
 (Ctrl+Alt+F). The eye (Ctrl+Shift+.) turns on Activity, which lists every pane
 whose program reports a status, grouped as Rex groups it by priority: Blocked,
