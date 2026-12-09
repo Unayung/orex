@@ -510,6 +510,18 @@ ApplicationWindow {
                         opacity: 0.45
                     }
 
+                    // Drag another tab of the session on screen onto a pane to
+                    // split it in there, as with a pill in the tab bar.
+                    opacity: rowDrag.active ? 0.5 : 1
+                    DragHandler {
+                        id: rowDrag
+                        enabled: row.kind === "tab" && row.current && !(row.modelData.focused ?? false)
+                        target: null
+                        onCentroidChanged: if (active)
+                            paneArea.trackDrop(row.modelData.window_id, row.mapToItem(paneArea, centroid.position), true)
+                        onActiveChanged: if (!active) paneArea.finishDrop()
+                    }
+
                     ToolTip.visible: hover.hovered && row.isTab && (row.modelData.title ?? "").length > 28
                     ToolTip.text: row.modelData.title ?? ""
                     ToolTip.delay: 700
@@ -539,6 +551,18 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+
+            // Lit while a pane dragged over the list would become a tab.
+            Rectangle {
+                anchors.fill: sessionList
+                anchors.margins: 4
+                z: 5
+                visible: paneArea.toTabBar && sidebar.open
+                radius: 10
+                color: Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.12)
+                border.color: Material.accent
+                border.width: 2
             }
 
             // Settings, the tab filter, and the Activity view, along the
@@ -643,12 +667,13 @@ ApplicationWindow {
             spacing: 0
 
             // The session's tabs as pills in a track, then + for a new one, as
-            // Rex lays them out. Always there while a session is open.
+            // Rex lays them out. As in Rex, it shows only while the sidebar,
+            // which lists the same tabs, is hidden.
             Item {
                 id: topBar
                 Layout.fillWidth: true
                 implicitHeight: window.topRow
-                visible: backend.currentSession.length > 0
+                visible: backend.currentSession.length > 0 && !sidebar.open
 
                 RowLayout {
                     anchors.fill: parent
@@ -913,7 +938,8 @@ ApplicationWindow {
 
                     // Dragging a pane by its handle, or a tab by its pill: the
                     // pane under the pointer and the part of it the drag would
-                    // go to. A pane dropped on the tab bar becomes a tab.
+                    // go to. A pane dropped on the tab bar, or on the sidebar
+                    // while it shows instead, becomes a tab.
                     property string dragFrom: ""
                     property bool dragIsTab: false
                     property bool toTabBar: false
@@ -1113,7 +1139,8 @@ ApplicationWindow {
                                 target: null
                                 onCentroidChanged: if (active) {
                                     const p = bar.mapToItem(paneArea, centroid.position)
-                                    paneArea.toTabBar = topBar.visible && topBar.contains(bar.mapToItem(topBar, centroid.position))
+                                    paneArea.toTabBar = (topBar.visible && topBar.contains(bar.mapToItem(topBar, centroid.position)))
+                                        || (sidebar.open && sessionList.contains(bar.mapToItem(sessionList, centroid.position)))
                                     paneArea.trackDrop(bar.modelData.block_id, p)
                                     dragGhost.follow(p)
                                 }

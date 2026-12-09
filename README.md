@@ -105,6 +105,7 @@ titles shells set instead. Agents name sessions after their task through
 Rex's own session hook (`rex skill setup --session-naming`); orex shows the
 label the server holds.
 
+As in Rex, the tab bar shows only while the sidebar is hidden (Ctrl+Shift+B).
 The + at the end of the tab bar opens a tab, the + on a session's heading
 opens one there, and New Session in a machine's ⋯ menu starts a session on
 it. Close a tab with its ×, a middle click, or its menu; a closed pane, tab,
@@ -143,9 +144,10 @@ another pane: near an edge puts it on that side, the middle swaps the two.
 Panes move between the layout and floating windows the same way. Drag the
 border between two panes to resize them.
 
-Tabs and panes trade places by dragging too. Drag a pane's title bar up onto
-the tab bar and it becomes a tab of its own. Drag another tab's pill onto a
-pane and the tab joins the one on screen, split on the side you drop it on.
+Tabs and panes trade places by dragging too. Drag a pane's title bar onto the
+tabs, the tab bar or the sidebar, and it becomes a tab of its own. Drag
+another tab, its pill or its row in the sidebar, onto a pane and the tab joins
+the one on screen, split on the side you drop it on.
 
 ![Dragging a pane by its title bar, with a preview under the pointer](docs/drag.png)
 
