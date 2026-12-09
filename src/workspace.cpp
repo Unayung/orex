@@ -110,9 +110,6 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     m_scrollMessages = QSettings().value("activity/scrollMessages", true).toBool();
     m_keepEmpty = QSettings().value("sessions/keepEmpty", false).toBool();
     m_undoSecs = qBound(0, QSettings().value("undo/seconds", 60).toInt(), 600);
-    // No event reports a device asking to pair, so look once a second while one may.
-    m_pairingPoll.setInterval(1000);
-    connect(&m_pairingPoll, &QTimer::timeout, this, &Workspace::refreshPairing);
     const QVariantMap seen = QSettings().value("activity/seen").toMap();
     for (auto it = seen.cbegin(); it != seen.cend(); ++it)
         m_seen.insert(it.key(), it.value().toString());
@@ -2604,74 +2601,36 @@ static QString qrDataUrl(const QString &text) {
     return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
 }
 
-void Workspace::setPairing(const QJsonObject &status) {
-    m_pairing = status.toVariantMap();
-    if (!m_pairing.contains("state"))
-        m_pairing.insert("state", "off");
-    // The link is good only while a device may ask; then it goes.
-    if (!m_pairing.contains("open_until")) {
-        m_pairingQr.clear();
-        m_pairingPoll.stop();
-    }
+QString Workspace::pairAddress() const {
+    const QString saved = QSettings().value("pairing/address").toString();
+    return saved.isEmpty() ? m_tailnetUrl : saved;
+}
+
+void Workspace::updatePairing() {
+    const QString address = pairAddress();
+    m_pairingQr = address.isEmpty() ? QString() : qrDataUrl(address);
     emit pairingChanged();
 }
 
 void Workspace::refreshPairing() {
-    // Only this machine's server pairs, and only over its own socket.
     Host *local = m_hosts.value(0);
     if (!local)
         return;
     local->rex->call("server.status", {}, [this](const QJsonObject &result, const QJsonObject &error) {
-        if (error.isEmpty())
-            setPairing(result.value("pairing").toObject());
-    });
-}
-
-void Workspace::openPairing() {
-    Host *local = m_hosts.value(0);
-    if (!local)
-        return;
-    m_pairing.insert("state", "starting");
-    m_pairing.remove("error");
-    emit pairingChanged();
-    // Coming online can take the server up to 30 seconds.
-    local->rex->call("server.pairing.open", {}, [this](const QJsonObject &result, const QJsonObject &error) {
-        if (!error.isEmpty()) {
-            m_pairing.insert("state", "off");
-            m_pairing.insert("error", error.value("message").toString());
-            return emit pairingChanged();
-        }
-        m_pairingQr = qrDataUrl(result.value("link").toString());
-        setPairing(result.value("pairing").toObject());
-        m_pairingPoll.start();
-    });
-}
-
-void Workspace::pairingCall(const QString &method, const QJsonObject &args) {
-    Host *local = m_hosts.value(0);
-    if (!local)
-        return;
-    local->rex->call(method, args, [this](const QJsonObject &result, const QJsonObject &error) {
         if (!error.isEmpty())
-            return flashStatus(error.value("message").toString());
-        setPairing(result.value("pairing").toObject());
+            return;
+        m_tailnetUrl = result.value("tailscale").toObject().value("https").toObject().value("url").toString();
+        updatePairing();
     });
 }
 
-void Workspace::closePairing() {
-    if (m_pairing.contains("open_until"))
-        pairingCall("server.pairing.close", {});
-    m_pairingQr.clear();
-    m_pairingPoll.stop();
-    emit pairingChanged();
-}
-
-void Workspace::answerPairing(bool allow) {
-    const QString device = m_pairing.value("request").toMap().value("device_id").toString();
-    if (!device.isEmpty())
-        pairingCall(allow ? "server.pairing.confirm" : "server.pairing.reject", {{"device_id", device}});
-}
-
-void Workspace::unpair(const QString &deviceId) {
-    pairingCall("server.pairing.remove", {{"device_id", deviceId}});
+void Workspace::setPairAddress(const QString &address) {
+    QString text = address.trimmed();
+    if (!text.isEmpty() && !text.contains("://"))
+        text.prepend("https://");
+    if (text.isEmpty())
+        QSettings().remove("pairing/address");
+    else
+        QSettings().setValue("pairing/address", text);
+    updatePairing();
 }

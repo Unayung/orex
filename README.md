@@ -153,10 +153,12 @@ notifications, copying selections to the clipboard, keeping empty sessions,
 how long Undo Close lasts, remote hosts, pairing an iPhone or iPad, muted
 sessions, and keyboard shortcuts. Changes apply right away.
 
-Pair… under iPhone and iPad shows a code for Rex for iOS to scan. When the
-device asks to pair, orex shows its six digits; pair it if the device shows the
-same ones. Paired devices are listed there, each with Unpair. Only this
-machine's server pairs, so the code is for this machine.
+Pair… under iPhone and iPad shows this machine's address as a QR code, as
+`rex server tailscale pair` does: in Rex for iOS, tap Pair via QR Code and scan
+it. The device has to be on the same tailnet. A server running Rex's built-in
+Tailscale gives its address itself; for one reached through a login server,
+type the login server's address there once, such as
+`https://pc.tail1234.ts.net:7297`.
 
 ![The settings panel](docs/settings.png)
 

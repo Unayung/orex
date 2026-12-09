@@ -82,12 +82,13 @@ class Workspace : public QObject {
     // How long a closed pane, tab, or session can be reopened, in seconds
     // (Rex allows up to 600); 0 closes at once. Remembered.
     Q_PROPERTY(int undoSeconds READ undoSeconds WRITE setUndoSeconds NOTIFY settingsChanged)
-    // Pairing a phone or tablet with this machine's server, as server.status
-    // reports it: state, error, open_until, request {device_id, name, code},
-    // devices [{id, name, paired_at, connected}].
-    Q_PROPERTY(QVariantMap pairing READ pairing NOTIFY pairingChanged)
-    // While a device may ask to pair: the pairing link as a QR code image,
-    // a data URL. Empty otherwise. Never saved or logged.
+    // The address another device adds to reach this machine's server, the
+    // way `rex server tailscale pair` shows it: the one given with
+    // setPairAddress, such as a login server's, or else the server's own
+    // Tailscale address. Empty when neither is known.
+    Q_PROPERTY(QString pairAddress READ pairAddress NOTIFY pairingChanged)
+    // pairAddress as a QR code image for Rex for iOS's Pair via QR Code, a
+    // data URL. Empty with no address.
     Q_PROPERTY(QString pairingQr READ pairingQr NOTIFY pairingChanged)
     Q_PROPERTY(QVariantList remoteHosts READ remoteHosts NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList mutedSessions READ mutedSessions NOTIFY sessionsChanged)
@@ -130,17 +131,12 @@ public:
     void setKeepEmptySessions(bool on);
     int undoSeconds() const { return m_undoSecs; }
     void setUndoSeconds(int seconds);
-    QVariantMap pairing() const { return m_pairing; }
+    QString pairAddress() const;
     QString pairingQr() const { return m_pairingQr; }
-    // Reads the pairing state again, such as the paired devices for Settings.
+    // Asks the server for its Tailscale address again.
     Q_INVOKABLE void refreshPairing();
-    // Lets one new device ask to pair, for five minutes, and makes the QR
-    // code it scans; closePairing() stops that early.
-    Q_INVOKABLE void openPairing();
-    Q_INVOKABLE void closePairing();
-    // Pairs the device that asked, or turns it away.
-    Q_INVOKABLE void answerPairing(bool allow);
-    Q_INVOKABLE void unpair(const QString &deviceId);
+    // Remembers the address to show; empty goes back to the server's own.
+    Q_INVOKABLE void setPairAddress(const QString &address);
     // Hangs up on a remote host and stops reconnecting to it, or connects
     // again. Remembered across restarts, as Rex's Disconnect is.
     Q_INVOKABLE void setHostConnected(const QString &hostKey, bool connected);
@@ -284,11 +280,9 @@ private:
     qint64 m_navAt = 0;
     qint64 m_navCursor = -1;  // the server's place in the history, to step on from
     QList<QPair<QString, QString>> m_forward;  // session, block of each step back
-    QVariantMap m_pairing;
+    QString m_tailnetUrl;  // the server's built-in Tailscale address
     QString m_pairingQr;
-    QTimer m_pairingPoll;
-    void setPairing(const QJsonObject &status);
-    void pairingCall(const QString &method, const QJsonObject &args);
+    void updatePairing();
     bool m_keepEmpty = false;
     int m_undoSecs = 60;
     void refreshHosts();

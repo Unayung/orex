@@ -1935,16 +1935,6 @@ ApplicationWindow {
 
                     Group {
                         title: qsTr("iPhone and iPad")
-                        Repeater {
-                            model: backend.pairing.devices ?? []
-                            delegate: SettingRow {
-                                required property var modelData
-                                text: modelData.name ?? qsTr("Unnamed device")
-                                note: (modelData.connected ? qsTr("Connected now") + " · " : "")
-                                      + qsTr("Paired %1").arg(new Date(modelData.paired_at ?? "").toLocaleDateString(Qt.locale(), Locale.ShortFormat))
-                                SmallButton { text: qsTr("Unpair"); onClicked: backend.unpair(modelData.id) }
-                            }
-                        }
                         SettingRow {
                             text: qsTr("Pair a device")
                             note: qsTr("Rex for iOS scans a code from here to reach this machine's sessions.")
@@ -2057,19 +2047,11 @@ ApplicationWindow {
         }
     }
 
-    // Shows this machine's pairing code for Rex for iOS, then the device that
-    // scanned it, to pair once it shows the same six digits.
+    // Shows the address Rex for iOS adds to reach this machine, as a QR code
+    // for its Pair via QR Code, the way `rex server tailscale pair` does.
     Popup {
         id: pairDialog
-        property bool allowed: false
-        readonly property var pairing: backend.pairing
-        readonly property string phase: (pairing.error ?? "").length > 0 ? "error"
-                                       : pairing.request ? "request"
-                                       : backend.pairingQr.length > 0 ? "code"
-                                       : pairing.state === "starting" ? "starting"
-                                       : allowed ? "paired" : "expired"
-        function begin() { allowed = false; open(); backend.openPairing() }
-        onClosed: backend.closePairing()
+        function begin() { open(); backend.refreshPairing() }
         anchors.centerIn: Overlay.overlay
         width: 380
         modal: true
@@ -2081,69 +2063,34 @@ ApplicationWindow {
             anchors.right: parent.right
             spacing: 14
             Label { text: qsTr("Pair iPhone or iPad"); font.pixelSize: 18; font.weight: Font.DemiBold }
-            BusyIndicator {
-                visible: pairDialog.phase === "starting"
-                running: visible
-                Layout.alignment: Qt.AlignHCenter
-            }
             Image {
-                visible: pairDialog.phase === "code"
+                visible: backend.pairingQr.length > 0
                 source: backend.pairingQr
                 smooth: false
                 Layout.preferredWidth: 288
                 Layout.preferredHeight: 288
                 Layout.alignment: Qt.AlignHCenter
             }
-            Label {
-                visible: pairDialog.phase === "request"
-                text: qsTr("%1 wants to pair.").arg(pairDialog.pairing.request?.name ?? qsTr("A device"))
-                font.pixelSize: 14
-            }
-            Label {
-                visible: pairDialog.phase === "request"
-                text: (pairDialog.pairing.request?.code ?? "").replace(/^(\d{3})(\d{3})$/, "$1 $2")
-                font.pixelSize: 34
-                font.family: "monospace"
-                font.weight: Font.DemiBold
-                Layout.alignment: Qt.AlignHCenter
+            TextField {
+                id: pairField
+                Layout.fillWidth: true
+                text: backend.pairAddress
+                placeholderText: "https://pc.tail1234.ts.net:7297"
+                onEditingFinished: {
+                    if (text !== backend.pairAddress)
+                        backend.setPairAddress(text)
+                    text = Qt.binding(() => backend.pairAddress)
+                }
             }
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.7
-                text: ({
-                    starting: qsTr("Getting this machine ready to pair. That can take up to 30 seconds."),
-                    code: qsTr("In Rex for iOS, add a host and scan this code. It lets one device ask to pair, for five minutes."),
-                    request: qsTr("Pair only if the device shows the same code."),
-                    paired: qsTr("Paired. The device can reach this machine's sessions now."),
-                    expired: qsTr("The code has run out."),
-                    error: pairDialog.pairing.error ?? ""
-                })[pairDialog.phase]
+                text: backend.pairingQr.length > 0
+                      ? qsTr("In Rex for iOS, tap Pair via QR Code and scan this. The device must be on the same Tailscale network.")
+                      : qsTr("This machine's server isn't on Tailscale itself. Enter the address other devices reach it at, such as its login server's.")
             }
-            RowLayout {
-                Layout.alignment: Qt.AlignRight
-                spacing: 8
-                Button {
-                    flat: true
-                    text: pairDialog.phase === "request" ? qsTr("Turn Away")
-                        : pairDialog.phase === "paired" ? qsTr("Done")
-                        : pairDialog.phase === "starting" || pairDialog.phase === "code" ? qsTr("Cancel") : qsTr("Close")
-                    onClicked: pairDialog.phase === "request" ? backend.answerPairing(false) : pairDialog.close()
-                }
-                Button {
-                    visible: pairDialog.phase === "request" || pairDialog.phase === "expired" || pairDialog.phase === "error"
-                    highlighted: true
-                    text: pairDialog.phase === "request" ? qsTr("Pair") : qsTr("New Code")
-                    onClicked: {
-                        if (pairDialog.phase === "request") {
-                            pairDialog.allowed = true
-                            backend.answerPairing(true)
-                        } else {
-                            backend.openPairing()
-                        }
-                    }
-                }
-            }
+            Button { Layout.alignment: Qt.AlignRight; flat: true; text: qsTr("Done"); onClicked: pairDialog.close() }
         }
     }
 
