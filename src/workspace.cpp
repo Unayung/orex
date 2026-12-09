@@ -709,6 +709,22 @@ void Workspace::rebuildSessions() {
     }
 }
 
+QVariantList Workspace::sessionChoices() const {
+    // Each host, then its sessions, so a host with none still shows.
+    QVariantList out;
+    for (const Host *host : std::as_const(m_hosts)) {
+        out.append(QVariantMap{{"kind", "host"}, {"host", host->key}, {"host_label", host->label}});
+        for (const QVariant &s : host->sessions) {
+            QVariantMap row = s.toMap();
+            row.insert("kind", "session");
+            row.insert("host", host->key);
+            row.insert("host_label", host->label);
+            out.append(row);
+        }
+    }
+    return out;
+}
+
 QVariantList Workspace::activity() const {
     // blocked needs you, done waits to be read, working can be left alone.
     const auto rank = [](const QString &s) { return s == "blocked" || s == "error" ? 0 : s == "done" ? 1 : s == "working" ? 2 : 3; };
@@ -1895,12 +1911,15 @@ Workspace::Host *Workspace::hostByKey(const QString &key) const {
     return m_hosts.isEmpty() ? nullptr : m_hosts.first();
 }
 
-void Workspace::newSession(const QString &hostKey) {
+void Workspace::newSession(const QString &hostKey, const QString &label) {
     Host *host = hostByKey(hostKey);
     if (!host)
         return;
-    auto create = [this, rex = host->rex](const QJsonObject &shell) {
-        rex->call("session.create", {{"initial_windows", QJsonArray{QJsonObject{{"layout", shell}}}}},
+    auto create = [this, rex = host->rex, label](const QJsonObject &shell) {
+        QJsonObject args{{"initial_windows", QJsonArray{QJsonObject{{"layout", shell}}}}};
+        if (!label.isEmpty())
+            args.insert("label", label);
+        rex->call("session.create", args,
                   [this](const QJsonObject &result, const QJsonObject &error) {
             // The new session reaches the list through session_created a
             // moment later; select it once the list has it.

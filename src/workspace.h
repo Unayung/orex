@@ -34,6 +34,9 @@ class Workspace : public QObject {
     // Every pane on every host running an agent or reporting a status, the
     // ones that need you first. It changes when the session list does.
     Q_PROPERTY(QVariantList activity READ activity NOTIFY sessionsChanged)
+    // Every session on every host, whatever the list filters or shows, for
+    // the session switchers.
+    Q_PROPERTY(QVariantList sessionChoices READ sessionChoices NOTIFY sessionsChanged)
     Q_PROPERTY(QString currentSession READ currentSession NOTIFY currentSessionChanged)
     // The key of the host the current session runs on; "local" is this machine.
     Q_PROPERTY(QString currentHost READ currentHost NOTIFY currentSessionChanged)
@@ -99,6 +102,7 @@ public:
 
     QVariantList sessions() const { return m_sessions; }
     QVariantList activity() const;
+    QVariantList sessionChoices() const;
     QString currentSession() const { return m_sessionId; }
     QString currentHost() const { return m_host ? m_host->key : QString(); }
     QVariantList windows() const;
@@ -173,7 +177,7 @@ public:
     Q_INVOKABLE void stepSession(int delta);
     // New session on a host ("" = the one on screen), new tab in a session,
     // and closes a person can take back with undoClose() for a while.
-    Q_INVOKABLE void newSession(const QString &hostKey);
+    Q_INVOKABLE void newSession(const QString &hostKey, const QString &label = QString());
     Q_INVOKABLE void newTab(const QString &sessionId);
     Q_INVOKABLE void closeTab(const QString &sessionId, const QString &windowId);
     Q_INVOKABLE void closeSession(const QString &sessionId);

@@ -106,6 +106,9 @@ Rex's own session hook (`rex skill setup --session-naming`); orex shows the
 label the server holds.
 
 As in Rex, the tab bar shows only while the sidebar is hidden (Ctrl+Shift+B).
+Its left end names the session on screen; click it to change sessions, as in
+Rex: every host with its sessions, a + on each host for a new one there, and a
+field that filters them, or starts a session with the name you type.
 The + at the end of the tab bar opens a tab, the + on a session's heading
 opens one there, and New Session in a machine's ⋯ menu starts a session on
 it. Close a tab with its ×, a middle click, or its menu; a closed pane, tab,

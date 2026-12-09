@@ -28,8 +28,8 @@ ApplicationWindow {
     readonly property int topRow: 48
     // Text in the list starts here; each level under it 16 further in.
     readonly property int listInset: 14
-    readonly property var sessionRow: backend.sessions.find(r => r.kind === "session" && r.session_id === backend.currentSession
-                                                             && r.host === backend.currentHost) ?? null
+    readonly property var sessionRow: backend.sessionChoices.find(r => r.kind === "session" && r.session_id === backend.currentSession
+                                                                   && r.host === backend.currentHost) ?? null
     color: chrome
     Material.theme: lightTheme ? Material.Light : Material.Dark
     Material.accent: theme.accent
@@ -682,11 +682,18 @@ ApplicationWindow {
                     anchors.rightMargin: window.gutter
                     spacing: window.gutter
 
-                    // With the list hidden: the session on screen and its machine.
+                    // With the list hidden: the session on screen and its machine,
+                    // a button that switches sessions, as in Rex.
                     Row {
+                        id: sessionButton
                         visible: !sidebar.open
                         spacing: 8
                         Layout.leftMargin: 24 // clear of the tab that brings the list back
+                        HoverHandler { id: sessionHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: sessionMenu.show() }
+                        ToolTip.text: qsTr("Change Session") + "  (Ctrl+Shift+K)"
+                        ToolTip.visible: sessionHover.hovered && !sessionMenu.opened
+                        ToolTip.delay: 600
                         Image {
                             anchors.verticalCenter: parent.verticalCenter
                             source: "qrc:/icons/ui/session.svg"
@@ -697,6 +704,13 @@ ApplicationWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             Label { text: window.sessionRow?.label ?? ""; font.pixelSize: 13; font.weight: Font.DemiBold }
                             Label { text: window.sessionRow?.host_label ?? ""; font.pixelSize: 11; opacity: 0.55 }
+                        }
+                        Image {
+                            anchors.verticalCenter: parent.verticalCenter
+                            source: "qrc:/icons/ui/chevron-down.svg"
+                            width: 12; height: 12
+                            sourceSize: Qt.size(24, 24)
+                            opacity: sessionHover.hovered ? 1 : 0.6
                         }
                     }
 
@@ -1553,7 +1567,7 @@ ApplicationWindow {
         property var items: mode === "actions"
             ? backend.actions.filter(a => a.id !== "palette")
             : mode === "activity" ? backend.activity
-            : backend.sessions.filter(s => s.kind === "session")
+            : backend.sessionChoices.filter(s => s.kind === "session")
                 .map(s => ({ id: s.session_id, title: s.label, shortcut: s.host === "local" ? "" : s.host_label }))
         readonly property var shown: items.filter(i => (i.title + " " + i.shortcut).toLowerCase().includes(query.text.toLowerCase()))
 
@@ -1683,6 +1697,181 @@ ApplicationWindow {
             height: visible ? implicitHeight : 0
             text: hostMenu.paused ? qsTr("Connect") : qsTr("Disconnect")
             onTriggered: backend.setHostConnected(hostMenu.hostKey, hostMenu.paused)
+        }
+    }
+
+    // The tab bar's session switcher, as Rex's: type to filter, or a new
+    // name and Enter to start a session with it; each host, with + for a
+    // session there, and its sessions, the one on screen ticked.
+    Popup {
+        id: sessionMenu
+        readonly property string typed: sessionFilter.text.trim()
+        readonly property var rows: {
+            const q = typed.toLowerCase()
+            const out = []
+            let host = null
+            for (const r of backend.sessionChoices) {
+                if (r.kind === "host") { host = r; if (!q) out.push(r); continue }
+                if (q && !(r.label ?? "").toLowerCase().includes(q)) continue
+                if (q && !out.includes(host)) out.push(host)
+                out.push(r)
+            }
+            return out
+        }
+        property int sel: -1   // the highlighted session's row, or -1 to create one
+        function show() {
+            sessionFilter.text = ""
+            sel = rows.findIndex(r => r.kind === "session" && r.session_id === backend.currentSession && r.host === backend.currentHost)
+            open()
+            sessionFilter.forceActiveFocus()
+        }
+        function step(d) {
+            for (let i = sel + d; i >= 0 && i < rows.length; i += d)
+                if (rows[i].kind === "session") { sel = i; return }
+        }
+        function choose() {
+            const r = rows[sel]
+            close()
+            if (r) backend.selectSession(r.session_id)
+            else if (typed.length > 0) backend.newSession(backend.currentHost, typed)
+        }
+
+        parent: sessionButton
+        y: sessionButton.height + 6
+        x: -8
+        width: 300
+        padding: 6
+        background: MenuBackground {}
+
+        contentItem: ColumnLayout {
+            spacing: 2
+            // A search field like the sidebar's filter.
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                Layout.bottomMargin: 4
+                radius: 8
+                color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06)
+                border.color: Material.accent
+                Image {
+                    id: sessionSearchIcon
+                    x: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    source: "qrc:/icons/ui/search.svg"
+                    width: 14; height: 14
+                    sourceSize: Qt.size(28, 28)
+                    opacity: 0.7
+                }
+                TextInput {
+                    id: sessionFilter
+                    anchors.left: sessionSearchIcon.right
+                    anchors.leftMargin: 8
+                    anchors.right: parent.right
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: theme.foreground
+                    selectionColor: Material.accent
+                    font.pixelSize: 13
+                    clip: true
+                    Keys.onDownPressed: sessionMenu.step(1)
+                    Keys.onUpPressed: sessionMenu.step(-1)
+                    Keys.onReturnPressed: sessionMenu.choose()
+                    Keys.onEnterPressed: sessionMenu.choose()
+                    onTextChanged: { sessionMenu.sel = -1; sessionMenu.step(1) }
+                    Label {
+                        visible: sessionFilter.text.length === 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Filter or create…")
+                        font.pixelSize: 13
+                        opacity: 0.45
+                    }
+                }
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(contentHeight, 380)
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: sessionMenu.rows
+                delegate: ItemDelegate {
+                    id: choice
+                    required property var modelData
+                    required property int index
+                    readonly property bool isHost: modelData.kind === "host"
+                    readonly property bool here: modelData.session_id === backend.currentSession && modelData.host === backend.currentHost
+                    // The list's status for it: a dot when it needs you or is working.
+                    readonly property string status: backend.sessions.find(r => r.kind === "session" && r.session_id === modelData.session_id)?.status ?? ""
+                    width: ListView.view.width
+                    height: isHost ? 32 : 34
+                    // A host's row is a heading: only its + takes a click.
+                    hoverEnabled: !isHost
+                    background.visible: !isHost
+                    highlighted: index === sessionMenu.sel
+                    leftPadding: 10
+                    onHoveredChanged: if (hovered && !isHost) sessionMenu.sel = index
+                    onClicked: if (!isHost) { sessionMenu.sel = index; sessionMenu.choose() }
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Image {
+                            visible: choice.isHost
+                            source: "qrc:/icons/ui/host.svg"
+                            Layout.preferredWidth: 16; Layout.preferredHeight: 16
+                            sourceSize: Qt.size(32, 32)
+                            opacity: 0.55
+                        }
+                        Label {
+                            visible: !choice.isHost
+                            text: choice.here ? "✓" : ""
+                            Layout.preferredWidth: 16
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                        Label {
+                            text: choice.isHost ? choice.modelData.host_label : (choice.modelData.label ?? "")
+                            elide: Text.ElideRight
+                            font.pixelSize: 13
+                            opacity: choice.isHost ? 0.55 : 1
+                        }
+                        Rectangle {
+                            visible: !choice.isHost && choice.status.length > 0 && choice.status !== "idle"
+                            width: 7; height: 7; radius: 3.5
+                            color: choice.status === "blocked" || choice.status === "error" ? theme.red
+                                 : choice.status === "done" ? theme.green : Material.accent
+                        }
+                        Item { Layout.fillWidth: true }
+                        IconButton {
+                            visible: choice.isHost
+                            glyph: "plus"
+                            tip: qsTr("New session on %1").arg(choice.modelData.host_label)
+                            onClicked: { sessionMenu.close(); backend.newSession(choice.modelData.host, sessionMenu.typed) }
+                        }
+                    }
+                }
+            }
+            // Typed a name no session has: Enter starts one with it.
+            ItemDelegate {
+                visible: sessionMenu.sel === -1 && sessionMenu.typed.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                font.pixelSize: 13
+                highlighted: true
+                text: qsTr("New session “%1”").arg(sessionMenu.typed)
+                onClicked: sessionMenu.choose()
+            }
+            MenuSeparator { Layout.fillWidth: true }
+            ItemDelegate {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                font.pixelSize: 13
+                text: qsTr("New Session") + "  (Ctrl+Shift+N)"
+                onClicked: { sessionMenu.close(); window.run("session.new") }
+            }
+            ItemDelegate {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                font.pixelSize: 13
+                text: qsTr("Add Remote Host…")
+                onClicked: { sessionMenu.close(); window.run("host.add") }
+            }
         }
     }
 
