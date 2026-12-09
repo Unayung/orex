@@ -282,6 +282,7 @@ private:
     void forgetHost(Host *host);
     // Another client, such as `rex open`, asks orex to do one of its actions.
     void performRequested(Host *host, const QJsonObject &request);
+    void openLink(Host *host, const QString &sessionId, const QUrl &url);
     // Back to the pane focused before this one, in any tab or session of the
     // host on screen, or forward again.
     void navigate(bool back);
@@ -432,4 +433,6 @@ private:
     QHash<QString, DraggedLayer> m_layerPanes;
     // Blocks of the active tab as drawn, with rects in window fractions.
     QList<QPair<QString, QRectF>> m_placed;
+    QHash<QString, QPair<qreal, qint64>> m_lastResize;  // a split's last asked ratio, and when
+    QHash<QString, QUrl> m_forwards;  // host and port on another machine: where its forward listens here
 };

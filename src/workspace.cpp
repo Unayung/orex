@@ -142,6 +142,12 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
 
 Workspace::~Workspace() {
     closeAllPanes();
+    // Killed, a forward's rex leaves the server a record of it as away;
+    // asked to stop, it closes the forward.
+    for (QProcess *forward : findChildren<QProcess *>("forward", Qt::FindDirectChildrenOnly)) {
+        forward->terminate();
+        forward->waitForFinished(1000);
+    }
     qDeleteAll(m_hosts);
 }
 
@@ -1192,7 +1198,7 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
                 const QUrl url(block.value("payload").toObject().value("url").toString());
                 const bool ours = QDateTime::currentMSecsSinceEpoch() - m_clickedAt.take(blockId) < 3000;
                 if (ours && QStringList{"http", "https", "mailto"}.contains(url.scheme()))
-                    QDesktopServices::openUrl(url);
+                    openLink(host, payload.value("session_id").toString(), url);
             } else if (name == "desktop_notification") {
                 const QJsonObject n = block.value("payload").toObject();
                 notify(host, blockId, n.value("title").toString(), n.value("body").toString(), false);
@@ -1836,6 +1842,10 @@ QVariantList Workspace::actions() const {
         {"pane.move.right", QT_TR_NOOP("Move Pane Right"), "Ctrl+Alt+Shift+Right"},
         {"pane.move.up", QT_TR_NOOP("Move Pane Up"), "Ctrl+Alt+Shift+Up"},
         {"pane.move.down", QT_TR_NOOP("Move Pane Down"), "Ctrl+Alt+Shift+Down"},
+        {"pane.resize.left", QT_TR_NOOP("Resize Pane Left"), "Alt+Shift+Left"},
+        {"pane.resize.right", QT_TR_NOOP("Resize Pane Right"), "Alt+Shift+Right"},
+        {"pane.resize.up", QT_TR_NOOP("Resize Pane Up"), "Alt+Shift+Up"},
+        {"pane.resize.down", QT_TR_NOOP("Resize Pane Down"), "Alt+Shift+Down"},
         {"pane.float", QT_TR_NOOP("Float Pane"), "Ctrl+Alt+Return"},
         {"pane.new_floating", QT_TR_NOOP("New Floating Pane"), ""},
         {"pane.minimize_floating", QT_TR_NOOP("Minimize Floating Window"), "Ctrl+Alt+M"},
@@ -2166,6 +2176,48 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
         const QString other = neighbor(block, id.section('.', 2));
         if (!other.isEmpty())
             call("session.swap_blocks", {{"session_id", session}, {"block_id", block}, {"other_block_id", other}});
+    } else if (id.startsWith("pane.resize.")) {
+        // The pane's border on that side moves that way, or at the edge of
+        // the window the border on its other side does, as in tmux.
+        const QString dir = id.section('.', 2);
+        const bool sideBySide = dir == "left" || dir == "right";
+        const bool forward = dir == "right" || dir == "down";
+        const QJsonObject layout = layerOf(block).value("layout").toObject();
+        QList<QPair<QString, QRectF>> blocks;
+        collectBlocks(layout, blocks);
+        QRectF r;
+        for (const auto &[b, rect] : std::as_const(blocks))
+            if (b == block)
+                r = rect;
+        const qreal mid = sideBySide ? r.center().y() : r.center().x();
+        const qreal ahead = sideBySide ? (forward ? r.right() : r.left()) : (forward ? r.bottom() : r.top());
+        const qreal behind = sideBySide ? (forward ? r.left() : r.right()) : (forward ? r.top() : r.bottom());
+        QList<Split> splits;
+        collectSplits(layout, splits);
+        const Split *pick = nullptr;
+        for (const Split &sp : std::as_const(splits)) {
+            const qreal at = sideBySide ? sp.rect.x() + sp.rect.width() * sp.ratio : sp.rect.y() + sp.rect.height() * sp.ratio;
+            const bool spans = sideBySide ? sp.rect.top() <= mid && mid <= sp.rect.bottom()
+                                          : sp.rect.left() <= mid && mid <= sp.rect.right();
+            if (sp.sideBySide != sideBySide || !spans)
+                continue;
+            if (qAbs(at - ahead) < 0.01)
+                pick = &sp;
+            else if (!pick && qAbs(at - behind) < 0.01)
+                pick = &sp;
+        }
+        if (pick) {
+            // A held key repeats faster than the server answers, so a press
+            // goes on from the ratio the one before it asked for.
+            const QString split = pick->before + pick->after;
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            const auto [asked, at] = m_lastResize.value(split);
+            const qreal from = now - at < 1000 ? asked : pick->ratio;
+            // ponytail: 5% of the split a press; a Settings value if that's too coarse.
+            const qreal ratio = qBound(0.1, from + (forward ? 0.05 : -0.05), 0.9);
+            m_lastResize.insert(split, {ratio, now});
+            resizeSplit(pick->before, pick->after, sideBySide, ratio);
+        }
     } else if (id == "pane.float") {
         const QJsonObject layer = layerOf(block);
         QString tiledAnchor;
@@ -2566,6 +2618,55 @@ void Workspace::setUndoSeconds(int seconds) {
     emit settingsChanged();
 }
 
+// A web server that a program on another machine runs on its localhost
+// isn't reachable from here, so its link opens through a forward to it,
+// kept until orex quits.
+void Workspace::openLink(Host *host, const QString &sessionId, const QUrl &url) {
+    static const QStringList loopback{"localhost", "127.0.0.1", "::1", "0.0.0.0"};
+    if (host->key == "local" || !url.scheme().startsWith("http") || !loopback.contains(url.host())) {
+        QDesktopServices::openUrl(url);
+        return;
+    }
+    auto through = [url](const QUrl &forward) {
+        QUrl local = url;
+        local.setHost(forward.host());
+        local.setPort(forward.port());
+        return local;
+    };
+    const QString key = host->key + ' ' + QString::number(url.port(url.scheme() == "https" ? 443 : 80));
+    if (m_forwards.contains(key)) {
+        // ponytail: a click while the forward is still starting is dropped.
+        if (m_forwards.value(key).isValid())
+            QDesktopServices::openUrl(through(m_forwards.value(key)));
+        return;
+    }
+    m_forwards.insert(key, QUrl());
+    auto *process = new QProcess(this);
+    process->setObjectName("forward");
+    connect(process, &QProcess::readyReadStandardOutput, this, [=, this] {
+        const QUrl forward(QString::fromUtf8(process->readAllStandardOutput()).section('\n', 0, 0).trimmed());
+        if (forward.port() < 0 || m_forwards.value(key).isValid())
+            return;
+        m_forwards.insert(key, forward);
+        QDesktopServices::openUrl(through(forward));
+    });
+    auto ended = [=, this] {
+        if (!m_forwards.value(key).isValid()) {
+            const QString why = QString::fromUtf8(process->readAllStandardError()).trimmed().section('\n', 0, 0);
+            flashStatus(tr("Couldn't forward %1 from %2: %3").arg(url.authority(), host->label,
+                                                                    why.isEmpty() ? process->errorString() : why));
+        }
+        m_forwards.remove(key);
+        process->deleteLater();
+    };
+    connect(process, &QProcess::finished, this, ended);
+    connect(process, &QProcess::errorOccurred, this, [=](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) ended(); });
+    QStringList args{"-S", host->endpoint, "forward", "open", "--url-only"};
+    if (!sessionId.isEmpty())
+        args << "-s" << sessionId;
+    process->start("rex", args << url.toString());
+}
+
 void Workspace::performRequested(Host *host, const QJsonObject &request) {
     // The caller waits for the answer, and so does every later request to
     // orex, so answer before anything slow.
@@ -2585,7 +2686,8 @@ void Workspace::performRequested(Host *host, const QJsonObject &request) {
         return reply("not_supported", tr("orex has no action %1").arg(action));
     const QUrl url(request.value("args").toObject().value("url").toString());
     if (QStringList{"http", "https", "mailto"}.contains(url.scheme())) {
-        QDesktopServices::openUrl(url);
+        const QString session = request.value("session_id").toString();
+        openLink(host, session.isEmpty() && host == m_host ? m_sessionId : session, url);
         return reply();
     }
     if (!url.isLocalFile())

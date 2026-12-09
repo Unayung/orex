@@ -344,6 +344,12 @@ int main(int argc, char **argv)
            text == QStringLiteral("wrap ") + QString(69, QLatin1Char('x')) + QStringLiteral("漢字漢字漢字"),
            QStringLiteral("\"%1\"").arg(text));
 
+    // Alt picks the same columns on each row: "and" in cells 21-23 sits above
+    // three of the next row's x.
+    drag(window, cellCenter(21, 1), cellEnd(23, 2), Qt::AltModifier);
+    text = copied(item);
+    expect("rectangle drag with Alt", text == QStringLiteral("and\nxxx"), QStringLiteral("\"%1\"").arg(text));
+
     clicks(window, cellCenter(26, 1), 2);
     text = copied(item);
     expect("double click selects a word", text == QStringLiteral("ASCII"), text);
@@ -378,6 +384,15 @@ int main(int argc, char **argv)
     key(item, Qt::Key_D, Qt::NoModifier, QStringLiteral("d"));
     captured.clear();
     expect("a key snaps back to the bottom", frame(window) == bottom);
+
+    // The scrollbar's thumb, dragged from the bottom to the top, shows the
+    // oldest rows: a page up from there moves nothing.
+    drag(window, QPointF(895, 480), QPointF(895, 0));
+    const QImage top = frame(window);
+    key(item, Qt::Key_PageUp, Qt::ShiftModifier, QString());
+    expect("scrollbar drag reaches the top", top != bottom && frame(window) == top && captured.isEmpty());
+    key(item, Qt::Key_D, Qt::NoModifier, QStringLiteral("d"));
+    captured.clear();
 
     item.feed("\x1b[?1000h\x1b[?1006h");
     mouse(window, QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton, cellCenter(5, 3));

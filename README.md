@@ -71,6 +71,8 @@ Every shortcut can be changed in Settings › Keyboard shortcuts: click one and 
 | Middle click | Paste the primary selection |
 | Shift+PageUp / Shift+PageDown | Scroll back / forward a page |
 | Shift+drag | Select, even when the program uses the mouse |
+| Alt+drag | Select a block of columns |
+| Alt+Shift+arrows | Move the focused pane's border that way |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Bigger / smaller / default text |
 
 Programs that report their status (Claude Code does, with OSC 7501) show it
@@ -132,8 +134,10 @@ Click a link that a program marks as one (OSC 8) to open it in your browser.
 `rex open URL-or-file`, and programs that open a browser through `$BROWSER`
 (Rex terminals set it to `rex-open`), open it on the machine orex runs on: a
 web or mail link in your browser, a file in the desktop's app for it, fetched
-first if it's on another host. orex won't open a file that could run a
-program, such as a script or a `.desktop` file.
+first if it's on another host. A link to localhost on another host opens
+through a forward to it (`rex forward open`), which stays until orex quits, so
+a dev server or a sign-in page there opens here. orex won't open a file that
+could run a program, such as a script or a `.desktop` file.
 Point at a file path a program printed, such as an agent's `docs/report.md`,
 and it's underlined, with a look at it if it's an image; click it to fetch it
 from the pane's machine, so a pane on another host works too, and open it with
@@ -142,15 +146,19 @@ Drop files on a pane to upload them to that pane's machine; their paths are
 typed in once they arrive. A program's progress (OSC 9;4) shows as a line under
 its pane's title bar, its own notifications (OSC 9 and 777) pop up like the
 status ones, and a bell in a pane you aren't looking at marks it with 🔔 until
-you focus it. New tabs, splits, and sessions start in the directory of the pane
-you're in.
+you focus it. Images that programs show with the Kitty graphics protocol, as
+`kitten icat` and chafa do, appear in the pane. A scrollbar shows at the
+right edge while you look back through the scrollback, or when the pointer is
+there; drag it to move through the history. New tabs, splits, and sessions
+start in the directory of the pane you're in.
 
 ![The right-click menu of a pane](docs/menu.png)
 
 With more than one pane, a pane's title bar is its handle. Drag it onto
 another pane: near an edge puts it on that side, the middle swaps the two.
 Panes move between the layout and floating windows the same way. Drag the
-border between two panes to resize them.
+border between two panes to resize them, or move the focused pane's border with
+Alt+Shift and the arrows.
 
 Tabs and panes trade places by dragging too. Drag a pane's title bar onto the
 tabs, the tab bar or the sidebar, and it becomes a tab of its own. Drag
@@ -194,12 +202,6 @@ orex needs Qt 6 (base, declarative, wayland), libghostty-vt 1.0 or later
 bin/build           # build/orex
 bin/install         # builds the package and installs it, so orex is in the launcher
 ```
-
-## Not yet
-
-Kitty images, rectangular selection, a scrollbar, and resizing panes from the
-keyboard. orex doesn't forward ports, so a localhost link that `rex open`
-sends from another host may not reach that host.
 
 ## Agent icons
 

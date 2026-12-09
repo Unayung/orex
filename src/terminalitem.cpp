@@ -40,6 +40,25 @@ QColor toColor(GhosttyColorRgb c)
     return QColor(c.r, c.g, c.b);
 }
 
+// libghostty-vt leaves PNG decoding to its host, and an image a program
+// sends with the Kitty graphics protocol is usually a PNG.
+bool decodePng(void *, const GhosttyAllocator *allocator, const uint8_t *data, size_t len, GhosttySysImage *out)
+{
+    const QImage image = QImage::fromData(data, int(len), "PNG").convertToFormat(QImage::Format_RGBA8888);
+    if (image.isNull())
+        return false;
+    const size_t size = size_t(image.width()) * size_t(image.height()) * 4;
+    out->data = ghostty_alloc(allocator, size);
+    if (!out->data)
+        return false;
+    for (int y = 0; y < image.height(); ++y)
+        memcpy(out->data + size_t(y) * image.width() * 4, image.constScanLine(y), size_t(image.width()) * 4);
+    out->width = uint32_t(image.width());
+    out->height = uint32_t(image.height());
+    out->data_len = size;
+    return true;
+}
+
 // Ghostty names keys by their place on a US keyboard, and Qt names them by
 // the character they produce, so the shifted punctuation keys are listed
 // under the key that types them on a US layout. The unshifted codepoint is
@@ -189,6 +208,19 @@ struct TerminalItem::Private {
     GhosttySelectionGestureEvent gesturePress = nullptr;
     GhosttySelectionGestureEvent gestureDrag = nullptr;
     GhosttySelectionGestureEvent gestureRelease = nullptr;
+    GhosttyRenderStateImageIterator imageIter = nullptr;
+
+    // Kitty graphics images on screen, decoded once per change of their
+    // pixels: the key is the image ID, the value its generation and image.
+    QHash<uint32_t, std::pair<uint64_t, QImage>> images;
+    struct Placement {
+        QRectF target, source;
+        uint32_t id;
+        bool aboveText;
+    };
+    QList<Placement> placements;
+    void readPlacements();
+    void drawPlacements(QPainter *p, bool aboveText);
 
     // Index 0 is regular; bit 0 adds bold and bit 1 adds italic.
     QFont fonts[4];
@@ -281,6 +313,14 @@ struct TerminalItem::Private {
                    QPointF pos, bool anyPressed);
     void scrollViewport(intptr_t rows);
     void scrollToBottom();
+
+    // The scrollbar floats over the right edge while the view is scrolled
+    // back, the pointer is near that edge, or its thumb is being dragged.
+    static constexpr int kBarZone = 12;
+    bool barHover = false;
+    bool barDrag = false;
+    QRectF barThumb(qreal width, qreal height) const;
+    void dragBar(qreal y, qreal height);
 
     bool gridRefAt(QPointF pos, GhosttyGridRef *ref) const;
     void applySelection(const GhosttySelection *selection);
@@ -687,6 +727,33 @@ void TerminalItem::Private::scrollToBottom()
     scheduleRepaint();
 }
 
+QRectF TerminalItem::Private::barThumb(qreal width, qreal height) const
+{
+    GhosttyTerminalScrollbar bar{};
+    if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar) != GHOSTTY_SUCCESS || bar.total <= bar.len)
+        return {};
+    const qreal h = qMax(24.0, height * qreal(bar.len) / qreal(bar.total));
+    const qreal y = (height - h) * qreal(bar.offset) / qreal(bar.total - bar.len);
+    return QRectF(width - 9, y + 2, 6, h - 4);
+}
+
+// Puts the thumb's middle under the pointer.
+void TerminalItem::Private::dragBar(qreal y, qreal height)
+{
+    GhosttyTerminalScrollbar bar{};
+    ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar);
+    if (bar.total <= bar.len)
+        return;
+    const qreal h = qMax(24.0, height * qreal(bar.len) / qreal(bar.total));
+    const qreal f = qBound(0.0, (y - h / 2) / qMax(1.0, height - h), 1.0);
+    GhosttyTerminalScrollViewport scroll{};
+    scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
+    scroll.value.row = size_t(qRound64(f * qreal(bar.total - bar.len)));
+    ghostty_terminal_scroll_viewport(term, scroll);
+    endHold();
+    scheduleRepaint();
+}
+
 // The cell under a point, clamped to the grid so that a drag past an edge
 // still selects up to that edge.
 bool TerminalItem::Private::gridRefAt(QPointF pos, GhosttyGridRef *ref) const
@@ -718,6 +785,71 @@ void TerminalItem::Private::applySelection(const GhosttySelection *selection)
 }
 
 // A row the terminal carried on to the next: written to its last column.
+// Where this frame's images go, read from the render state, which already
+// resolved every kind of placement to cells on screen.
+void TerminalItem::Private::readPlacements()
+{
+    placements.clear();
+    if (ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR, &imageIter) != GHOSTTY_SUCCESS)
+        return;
+    GhosttyKittyGraphics graphics = nullptr;
+    ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics);
+    QHash<uint32_t, std::pair<uint64_t, QImage>> seen;
+    while (ghostty_render_state_image_iterator_next(imageIter)) {
+        auto get = [this](GhosttyRenderStateImageData key, auto value) {
+            ghostty_render_state_image_get(imageIter, key, &value);
+            return value;
+        };
+        if (get(GHOSTTY_RENDER_STATE_IMAGE_DATA_PROTOCOL, GhosttyImageProtocol{}) != GHOSTTY_IMAGE_PROTOCOL_KITTY)
+            continue;
+        const uint32_t id = get(GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_ID, uint32_t(0));
+        const uint64_t generation = get(GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION, uint64_t(0));
+        auto cached = images.value(id);
+        if (cached.first != generation || cached.second.isNull()) {
+            GhosttyKittyGraphicsImage image = ghostty_kitty_graphics_image(graphics, id);
+            uint32_t w = 0, h = 0;
+            GhosttyKittyImageFormat format{};
+            GhosttyString pixels{};
+            ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH, &w);
+            ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT, &h);
+            ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT, &format);
+            if (!image || ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &pixels) != GHOSTTY_SUCCESS)
+                continue;  // its pixels are still on the way
+            // ponytail: gray-with-alpha images aren't drawn; PNGs arrive as RGBA.
+            const QImage::Format qformat = format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA ? QImage::Format_RGBA8888
+                                         : format == GHOSTTY_KITTY_IMAGE_FORMAT_RGB  ? QImage::Format_RGB888
+                                         : format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY ? QImage::Format_Grayscale8
+                                                                                     : QImage::Format_Invalid;
+            const int depth = format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA ? 4 : format == GHOSTTY_KITTY_IMAGE_FORMAT_RGB ? 3 : 1;
+            if (qformat == QImage::Format_Invalid || pixels.len < size_t(w) * h * depth)
+                continue;
+            cached = {generation, QImage(pixels.ptr, int(w), int(h), int(w) * depth, qformat).copy()};
+        }
+        seen.insert(id, cached);
+        const qreal left = get(GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_COL, int32_t(0)) * cellWidth +
+                           get(GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_X, uint32_t(0));
+        const qreal top = get(GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_ROW, int32_t(0)) * cellHeight +
+                          get(GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y, uint32_t(0));
+        placements.append({QRectF(left, top, get(GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_WIDTH, uint32_t(0)),
+                                  get(GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_HEIGHT, uint32_t(0))),
+                           QRectF(get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X, uint32_t(0)),
+                                  get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y, uint32_t(0)),
+                                  get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH, uint32_t(0)),
+                                  get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT, uint32_t(0))),
+                           id, get(GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER, GhosttyImageLayer{}) == GHOSTTY_IMAGE_LAYER_ABOVE_TEXT});
+    }
+    images = seen;  // an image no longer on screen is decoded again if it comes back
+}
+
+// ponytail: images below the background are drawn with those below the
+// text, so a cell with its own background color covers both.
+void TerminalItem::Private::drawPlacements(QPainter *p, bool aboveText)
+{
+    for (const Placement &placement : std::as_const(placements))
+        if (placement.aboveText == aboveText)
+            p->drawImage(placement.target, images.value(placement.id).second, placement.source);
+}
+
 static bool wraps(const QStringList &row)
 {
     return !row.isEmpty() && !row.last().isEmpty() && row.last() != QStringLiteral(" ");
@@ -833,6 +965,9 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     d->builtinFg = colors.foreground;
     d->builtinBg = colors.background;
     ghostty_render_state_row_iterator_new(nullptr, &d->rowIter);
+    ghostty_render_state_image_iterator_new(nullptr, &d->imageIter);
+    static const bool pngDecoder = ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, reinterpret_cast<const void *>(&decodePng)) == GHOSTTY_SUCCESS;
+    Q_UNUSED(pngDecoder)
     ghostty_render_state_row_cells_new(nullptr, &d->rowCells);
     ghostty_key_encoder_new(nullptr, &d->encoder);
     ghostty_key_event_new(nullptr, &d->keyEvent);
@@ -887,6 +1022,7 @@ TerminalItem::~TerminalItem()
     ghostty_key_encoder_free(d->encoder);
     ghostty_render_state_row_cells_free(d->rowCells);
     ghostty_render_state_row_iterator_free(d->rowIter);
+    ghostty_render_state_image_iterator_free(d->imageIter);
     ghostty_render_state_free(d->render);
     ghostty_terminal_free(d->term);
     delete d;
@@ -1052,6 +1188,9 @@ void TerminalItem::paint(QPainter *painter)
     const QColor defaultBg = toColor(colors.background);
     painter->fillRect(QRectF(0, 0, width(), height()), defaultBg);
 
+    d->readPlacements();
+    d->drawPlacements(painter, false);
+
     const bool showCursor = cursor.visible && cursor.viewport_has_value;
     const int cursorX = showCursor ? cursor.viewport_x - (cursor.wide_tail ? 1 : 0) : -1;
     Private::Cell cursorCell;
@@ -1089,6 +1228,7 @@ void TerminalItem::paint(QPainter *painter)
         ++y;
     }
     ghostty_render_state_clean(d->render);
+    d->drawPlacements(painter, true);
 
     const int cw = d->cellWidth;
     const int ch = d->cellHeight;
@@ -1101,6 +1241,21 @@ void TerminalItem::paint(QPainter *painter)
                                          (l.x2() - l.x1()) * cw, d->lineWidth), defaultFg);
     }
     const qreal top = cursor.viewport_y * ch;
+
+    bool atBottom = true;
+    ghostty_terminal_get(d->term, GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, &atBottom);
+    if (!atBottom || d->barHover || d->barDrag) {
+        const QRectF thumb = d->barThumb(width(), height());
+        if (!thumb.isEmpty()) {
+            QColor c = defaultFg;
+            c.setAlphaF(d->barDrag || d->barHover ? 0.55 : 0.3);
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(c);
+            painter->drawRoundedRect(thumb, 3, 3);
+            painter->setRenderHint(QPainter::Antialiasing, false);
+        }
+    }
 
     if (!d->preedit.isEmpty() && cursor.viewport_has_value) {
         // Text the input method is still composing is drawn at the cursor,
@@ -1302,6 +1457,12 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
         emit contextMenuRequested(pos);
         return;
     }
+    if (event->button() == Qt::LeftButton && !d->pressReported && pos.x() >= width() - Private::kBarZone &&
+        !d->barThumb(width(), height()).isEmpty()) {
+        d->barDrag = true;
+        d->dragBar(pos.y(), height());
+        return;
+    }
     if (d->pressReported || d->mouseTracking(event->modifiers())) {
         d->pressReported = true;
         d->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, mapButton(event->button()), event->modifiers(), pos, true);
@@ -1341,6 +1502,10 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
 {
     event->accept();
     const QPointF pos = event->position();
+    if (d->barDrag) {
+        d->dragBar(pos.y(), height());
+        return;
+    }
     if (d->pressReported) {
         GhosttyMouseButton button = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
         for (Qt::MouseButton b : {Qt::LeftButton, Qt::MiddleButton, Qt::RightButton}) {
@@ -1365,6 +1530,10 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
     ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
     ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &surface);
     ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
+    // Alt picks a block of columns, as Option does in Rex and Ctrl+Alt does
+    // in Ghostty and Kitty on Linux.
+    const bool rectangle = event->modifiers() & Qt::AltModifier;
+    ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE, &rectangle);
     GhosttySelection selection{};
     if (ghostty_selection_gesture_event(d->gesture, d->term, d->gestureDrag, &selection) == GHOSTTY_SUCCESS)
         d->applySelection(&selection);
@@ -1373,6 +1542,11 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
 void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
 {
     event->accept();
+    if (d->barDrag) {
+        d->barDrag = false;
+        update();
+        return;
+    }
     if (d->pressReported) {
         const bool stillPressed = event->buttons() != Qt::NoButton;
         d->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, mapButton(event->button()), event->modifiers(), event->position(),
@@ -1451,6 +1625,8 @@ void TerminalItem::mouseDoubleClickEvent(QMouseEvent *event)
 
 void TerminalItem::hoverLeaveEvent(QHoverEvent *event)
 {
+    if (std::exchange(d->barHover, false))
+        update();
     if (!d->hoverPath.isEmpty()) {
         d->hoverPath.clear();
         d->hoverCells.clear();
@@ -1464,6 +1640,11 @@ void TerminalItem::hoverLeaveEvent(QHoverEvent *event)
 void TerminalItem::hoverMoveEvent(QHoverEvent *event)
 {
     d->updateHover(event->position());
+    const bool barHover = event->position().x() >= width() - Private::kBarZone;
+    if (barHover != d->barHover) {
+        d->barHover = barHover;
+        update();
+    }
     // Only any-event tracking reports motion without a button; the encoder
     // drops it for the other modes.
     if (!d->pressReported && d->mouseTracking(event->modifiers()))
