@@ -1,6 +1,6 @@
 # orex
 
-![orex with three sessions in the list, tabs named after their agents and directories, a tab waiting on a question, and tiled and floating panes](docs/screenshot.png)
+![orex with sessions on two machines in the list, tabs and panes named after their agents and directories, a tab waiting on a question, and tiled and floating panes](docs/screenshot.png)
 
 Rex on Omarchy, shortened to orex. [Rex](https://superlogical.com) keeps
 terminal sessions running on a server, and its Mac app shows them. Rex has
@@ -108,8 +108,12 @@ label the server holds.
 
 As in Rex, the tab bar shows only while the sidebar is hidden (Ctrl+Shift+B).
 The sidebar button at its left end shows the sidebar again. Next to it is the
-session on screen; click it to change sessions, as in Rex: every host with its sessions, a + on each host for a new one there, and a
-field that filters them, or starts a session with the name you type.
+session on screen; click it to change sessions, as in Rex: every host with its
+sessions, numbered for Ctrl+Shift+1…9, a + on each host for a new one there,
+and a field that filters them, or starts a session with the name you type.
+
+![The tab bar with the session switcher open: sessions on two machines, numbered, with their statuses](docs/switcher.png)
+
 The + at the end of the tab bar opens a tab, the + on a session's heading
 opens one there, and New Session in a machine's ⋯ menu starts a session on
 it. Close a tab with its ×, a middle click, or its menu; a closed pane, tab,
