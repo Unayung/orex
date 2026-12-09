@@ -97,6 +97,18 @@ ApplicationWindow {
             onActivated: backend.perform("tab.goto", index + 1)
         }
     }
+    // Sessions by number, as Rex's ⌘1…9 (Cmd is Ctrl+Shift here), counted
+    // down the switcher: each host's sessions in turn.
+    readonly property var numberedSessions: backend.sessionChoices.filter(r => r.kind === "session")
+    Instantiator {
+        model: 9
+        delegate: Shortcut {
+            required property int index
+            sequence: "Ctrl+Shift+" + (index + 1)
+            context: Qt.ApplicationShortcut
+            onActivated: if (index < window.numberedSessions.length) backend.selectSession(window.numberedSessions[index].session_id)
+        }
+    }
 
     // While the sidebar is hidden: a thin strip on the left edge that only
     // watches the pointer (clicks pass through to the panes), and the tab it
@@ -682,13 +694,20 @@ ApplicationWindow {
                     anchors.rightMargin: window.gutter
                     spacing: window.gutter
 
+                    // Brings the sidebar back, where its hide button was.
+                    IconButton {
+                        Layout.leftMargin: 24 // clear of the tab that brings the list back
+                        glyph: "sidebar"
+                        tip: qsTr("Show sidebar") + "  (Ctrl+Shift+B)"
+                        onClicked: sidebar.open = true
+                    }
+
                     // With the list hidden: the session on screen and its machine,
                     // a button that switches sessions, as in Rex.
                     Row {
                         id: sessionButton
                         visible: !sidebar.open
                         spacing: 8
-                        Layout.leftMargin: 24 // clear of the tab that brings the list back
                         HoverHandler { id: sessionHover; cursorShape: Qt.PointingHandCursor }
                         TapHandler { onTapped: sessionMenu.show() }
                         ToolTip.text: qsTr("Change Session") + "  (Ctrl+Shift+K)"
@@ -1838,6 +1857,13 @@ ApplicationWindow {
                                  : choice.status === "done" ? theme.green : Material.accent
                         }
                         Item { Layout.fillWidth: true }
+                        Label {
+                            readonly property int number: window.numberedSessions.findIndex(r => r.session_id === choice.modelData.session_id) + 1
+                            visible: !choice.isHost && number >= 1 && number <= 9
+                            text: "Ctrl+Shift+" + number
+                            font.pixelSize: 11
+                            opacity: 0.45
+                        }
                         IconButton {
                             visible: choice.isHost
                             glyph: "plus"
@@ -2427,6 +2453,7 @@ ApplicationWindow {
             clip: true
             model: backend.actions.filter(a => a.shortcut.length > 0).concat([
                 { title: qsTr("Go to Tab 1–9"), shortcut: "Alt+1…9" },
+                { title: qsTr("Go to Session 1–9"), shortcut: "Ctrl+Shift+1…9" },
                 { title: qsTr("Copy"), shortcut: "Ctrl+Shift+C" },
                 { title: qsTr("Paste"), shortcut: "Ctrl+Shift+V, Shift+Insert" },
                 { title: qsTr("Scroll back a page"), shortcut: "Shift+PageUp" }])

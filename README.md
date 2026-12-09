@@ -57,6 +57,7 @@ Ctrl+Shift+P lists every action with its key, so you can search for one.
 |---|---|
 | Ctrl+Shift+] / Ctrl+Shift+[ | Next / previous tab |
 | Ctrl+Shift+Down / Ctrl+Shift+Up | Next / previous session |
+| Ctrl+Shift+1…9 | Go to session 1–9, numbered down the session switcher |
 | Ctrl+Shift+T / Ctrl+Shift+N | New tab / new session |
 | Ctrl+Shift+Z | Reopen the pane, tab, or session you just closed |
 | Ctrl+Shift+Left / Ctrl+Shift+Right | Back to the pane you were in before, in any tab or session, and forward again |
@@ -106,8 +107,8 @@ Rex's own session hook (`rex skill setup --session-naming`); orex shows the
 label the server holds.
 
 As in Rex, the tab bar shows only while the sidebar is hidden (Ctrl+Shift+B).
-Its left end names the session on screen; click it to change sessions, as in
-Rex: every host with its sessions, a + on each host for a new one there, and a
+The sidebar button at its left end shows the sidebar again. Next to it is the
+session on screen; click it to change sessions, as in Rex: every host with its sessions, a + on each host for a new one there, and a
 field that filters them, or starts a session with the name you type.
 The + at the end of the tab bar opens a tab, the + on a session's heading
 opens one there, and New Session in a machine's ⋯ menu starts a session on
