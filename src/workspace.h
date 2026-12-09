@@ -209,6 +209,11 @@ public:
     // A pane's terminal, so QML can take a picture of it for a drag.
     Q_INVOKABLE QQuickItem *paneItem(const QString &blockId) const;
     Q_INVOKABLE void dropPane(const QString &blockId, const QString &targetId, const QString &zone);
+    // Drops another tab of this session on pane `targetId`, on a side as
+    // dropPane does: its panes join the tab on screen, and it closes.
+    Q_INVOKABLE void dropTab(const QString &windowId, const QString &targetId, const QString &zone);
+    // Takes pane `blockId` out of its tab into a new tab of its own.
+    Q_INVOKABLE void paneToTab(const QString &blockId);
     // Moves the border of the split between `beforeBlock` and `afterBlock`
     // so the before side gets `ratio` of the space.
     // Connects to `address` once to check it's a Rex server you can use,

@@ -685,8 +685,11 @@ ApplicationWindow {
                         Layout.maximumWidth: tabRow.implicitWidth + 8
                         Layout.preferredHeight: 36
                         radius: height / 2
-                        color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, window.lightTheme ? 0.06 : 0.05)
-                        border.color: Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06)
+                        // Lit while a pane dragged over it would become a tab.
+                        color: paneArea.toTabBar ? Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.22)
+                             : Qt.rgba(window.fg.r, window.fg.g, window.fg.b, window.lightTheme ? 0.06 : 0.05)
+                        border.color: paneArea.toTabBar ? Material.accent : Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06)
+                        border.width: paneArea.toTabBar ? 2 : 1
 
                         Flickable {
                             anchors.fill: parent
@@ -790,6 +793,17 @@ ApplicationWindow {
                                         HoverHandler { id: pillHover }
                                         TapHandler {
                                             onTapped: if (!closeHover.hovered) backend.selectWindow(pill.modelData.window_id)
+                                        }
+                                        // Drag another tab onto a pane to split it in there.
+                                        // The tab on screen is the panes, so it stays put.
+                                        opacity: pillDrag.active ? 0.5 : 1
+                                        DragHandler {
+                                            id: pillDrag
+                                            enabled: !pill.active
+                                            target: null
+                                            onCentroidChanged: if (active)
+                                                paneArea.trackDrop(pill.modelData.window_id, pill.mapToItem(paneArea, centroid.position), true)
+                                            onActiveChanged: if (!active) paneArea.finishDrop()
                                         }
                                         TapHandler {
                                             acceptedButtons: Qt.MiddleButton
@@ -897,14 +911,18 @@ ApplicationWindow {
                     anchors.margins: window.gutter
                     anchors.topMargin: topBar.visible ? 0 : window.gutter
 
-                    // Dragging a pane by its handle: the pane under the pointer
-                    // and the part of it the pane would go to.
+                    // Dragging a pane by its handle, or a tab by its pill: the
+                    // pane under the pointer and the part of it the drag would
+                    // go to. A pane dropped on the tab bar becomes a tab.
                     property string dragFrom: ""
+                    property bool dragIsTab: false
+                    property bool toTabBar: false
                     property string dropTarget: ""
                     property string dropZone: ""
 
-                    function trackDrop(from, p) {
+                    function trackDrop(from, p, isTab) {
                         dragFrom = from
+                        dragIsTab = isTab ?? false
                         let best = null
                         for (const s of backend.paneSlots) {
                             if (s.block_id === from) continue
@@ -913,10 +931,11 @@ ApplicationWindow {
                         }
                         if (!best) { dropTarget = ""; return }
                         // The middle swaps the two panes; elsewhere the nearest
-                        // edge says which side the pane goes on.
+                        // edge says which side the pane goes on. A tab has
+                        // nothing to swap with, so it always takes an edge.
                         const fx = (p.x - best.x) / best.width, fy = (p.y - best.y) / best.height
                         let zone = "center"
-                        if (fx < 0.3 || fx > 0.7 || fy < 0.3 || fy > 0.7) {
+                        if (dragIsTab || fx < 0.3 || fx > 0.7 || fy < 0.3 || fy > 0.7) {
                             const d = { left: fx, right: 1 - fx, up: fy, down: 1 - fy }
                             zone = Object.keys(d).reduce((a, b) => d[a] <= d[b] ? a : b)
                         }
@@ -928,10 +947,15 @@ ApplicationWindow {
                         dropMarker.height = zone === "up" || zone === "down" ? best.height / 2 : best.height
                     }
                     function finishDrop() {
-                        if (dropTarget.length > 0)
+                        if (toTabBar)
+                            backend.paneToTab(dragFrom)
+                        else if (dropTarget.length > 0 && dragIsTab)
+                            backend.dropTab(dragFrom, dropTarget, dropZone)
+                        else if (dropTarget.length > 0)
                             backend.dropPane(dragFrom, dropTarget, dropZone)
                         dragFrom = ""
                         dropTarget = ""
+                        toTabBar = false
                     }
 
                     // Each pane's title bar: its agent's icon and the title the
@@ -1089,6 +1113,7 @@ ApplicationWindow {
                                 target: null
                                 onCentroidChanged: if (active) {
                                     const p = bar.mapToItem(paneArea, centroid.position)
+                                    paneArea.toTabBar = topBar.visible && topBar.contains(bar.mapToItem(topBar, centroid.position))
                                     paneArea.trackDrop(bar.modelData.block_id, p)
                                     dragGhost.follow(p)
                                 }

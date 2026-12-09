@@ -2374,6 +2374,66 @@ void Workspace::dropPane(const QString &blockId, const QString &targetId, const 
                 report);
 }
 
+void Workspace::dropTab(const QString &windowId, const QString &targetId, const QString &zone) {
+    if (!m_rex || windowId.isEmpty() || targetId.isEmpty() || zone == "center")
+        return;
+    // ponytail: only the tab's layout moves; a floating pane stays behind and keeps that tab open.
+    QStringList blocks;
+    for (const QJsonValue &w : m_view.value("windows").toArray())
+        if (w.toObject().value("window_id").toString() == windowId)
+            for (const QJsonValue &l : w.toObject().value("layers").toArray())
+                if (l.toObject().value("kind").toString() == "tiled")
+                    for (const QJsonValue &b : l.toObject().value("blocks").toArray())
+                        blocks.append(b.toObject().value("block_id").toString());
+    if (blocks.isEmpty() || blocks.contains(targetId))
+        return;
+    // The first pane goes on the side it was dropped on, the rest after it in
+    // a row, one at a time. The emptied tab closes by itself.
+    const QString session = m_sessionId;
+    const bool sideways = zone == "left" || zone == "right";
+    auto step = std::make_shared<std::function<void(int)>>();
+    *step = [=, this](int i) {
+        if (i == blocks.size())
+            return;
+        m_rex->call("session.move_block", {{"session_id", session}, {"block_id", blocks.at(i)},
+                                           {"anchor_block_id", i == 0 ? targetId : blocks.at(i - 1)},
+                                           {"direction", sideways ? "horizontal" : "vertical"},
+                                           {"side", i == 0 && (zone == "left" || zone == "up") ? "before" : "after"}},
+                    [=, this](const QJsonObject &, const QJsonObject &error) {
+            if (!error.isEmpty())
+                return flashStatus(tr("Couldn't move the tab: %1").arg(error.value("message").toString()));
+            (*step)(i + 1);
+        });
+    };
+    (*step)(0);
+}
+
+void Workspace::paneToTab(const QString &blockId) {
+    if (!m_rex || blockId.isEmpty())
+        return;
+    // Rex can't put a pane in a tab of its own, only beside another pane: open
+    // a tab with a placeholder shell, move the pane in beside it, close the shell.
+    // ponytail: the new tab goes last; move_window it next to the old one if that's missed.
+    const QString session = m_sessionId;
+    auto fail = [this](const QJsonObject &error) {
+        flashStatus(tr("Couldn't make a tab of the pane: %1").arg(error.value("message").toString()));
+    };
+    const QJsonObject shell{{"block", QJsonObject{{"flavor", "com.superlogical.terminal.shell"}}}};
+    m_rex->call("session.new_window", {{"session_id", session}, {"layout", shell}, {"focus", true}},
+                [=, this](const QJsonObject &created, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return fail(error);
+        const QString placeholder = created.value("block_ids").toArray().first().toString();
+        m_rex->call("session.move_block", {{"session_id", session}, {"block_id", blockId}, {"anchor_block_id", placeholder}},
+                    [=, this](const QJsonObject &, const QJsonObject &error) {
+            // Moved or not, the placeholder goes: a failed move leaves the pane where it was.
+            m_rex->call("block.close", {{"session_id", session}, {"block_id", placeholder}});
+            if (!error.isEmpty())
+                fail(error);
+        });
+    });
+}
+
 void Workspace::addRemoteHost(const QString &label, const QString &address) {
     const QString name = label.trimmed(), where = address.trimmed();
     if (name.isEmpty() || where.isEmpty())

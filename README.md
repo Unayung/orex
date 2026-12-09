@@ -143,6 +143,10 @@ another pane: near an edge puts it on that side, the middle swaps the two.
 Panes move between the layout and floating windows the same way. Drag the
 border between two panes to resize them.
 
+Tabs and panes trade places by dragging too. Drag a pane's title bar up onto
+the tab bar and it becomes a tab of its own. Drag another tab's pill onto a
+pane and the tab joins the one on screen, split on the side you drop it on.
+
 ![Dragging a pane by its title bar, with a preview under the pointer](docs/drag.png)
 
 ## Settings
