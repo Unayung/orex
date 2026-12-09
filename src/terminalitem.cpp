@@ -672,7 +672,9 @@ bool TerminalItem::Private::mouseTracking(Qt::KeyboardModifiers mods) const
 {
     bool tracking = false;
     ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
-    return tracking && !(mods & Qt::ShiftModifier);
+    // Shift selects even over a program that takes the mouse, and so does
+    // Alt, for a rectangle: Claude Code takes the mouse.
+    return tracking && !(mods & (Qt::ShiftModifier | Qt::AltModifier));
 }
 
 void TerminalItem::Private::sendMouse(GhosttyMouseAction action, GhosttyMouseButton button,

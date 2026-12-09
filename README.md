@@ -71,7 +71,7 @@ Every shortcut can be changed in Settings › Keyboard shortcuts: click one and 
 | Middle click | Paste the primary selection |
 | Shift+PageUp / Shift+PageDown | Scroll back / forward a page |
 | Shift+drag | Select, even when the program uses the mouse |
-| Alt+drag | Select a block of columns |
+| Ctrl+Alt+drag, Alt+drag | Select a block of columns, even when the program uses the mouse |
 | Alt+Shift+arrows | Move the focused pane's border that way |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Bigger / smaller / default text |
 

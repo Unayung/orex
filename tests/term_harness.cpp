@@ -408,6 +408,11 @@ int main(int argc, char **argv)
     check("Shift+drag sends no report", "");
     text = copied(item);
     expect("Shift+drag selects instead", text == QStringLiteral("scro"), text);
+    // Ctrl+Alt, as plain Alt+click may belong to the desktop, picks a rectangle.
+    drag(window, cellCenter(0, 1), cellEnd(3, 2), Qt::ControlModifier | Qt::AltModifier);
+    check("Ctrl+Alt+drag sends no report", "");
+    text = copied(item);
+    expect("Ctrl+Alt+drag selects a rectangle", text == QStringLiteral("scro\nscro"), QStringLiteral("\"%1\"").arg(text));
     item.feed("\x1b[?1006l\x1b[?1000l");
 
     item.feed("\x1b[?1049h");
