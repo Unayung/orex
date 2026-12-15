@@ -76,8 +76,8 @@ Every shortcut can be changed in Settings › Keyboard shortcuts: click one and 
 | Ctrl+= / Ctrl+- / Ctrl+0 | Bigger / smaller / default text |
 
 Programs that report their status (Claude Code does, with OSC 7501) show it
-on their pane's border, in the session list, and on the tab: working pulses,
-blocked is red, done is green. When one needs you or finishes and you aren't
+on their pane's border, in the session list, and on the tab: working is the
+accent color, blocked is red, done is green. When one needs you or finishes and you aren't
 looking at it, orex sends a desktop notification; its Open button takes you
 there. Click the bell on a session in the list to mute its notifications (🔕),
 or mute one pane from its right-click menu; its status still shows in orex.

@@ -1676,14 +1676,14 @@ void Workspace::styleBorder(const QString &blockId) {
     const bool focused = blockId == focusedBlock() && m_paneSlots.size() > 1;
     pane.border->setFill(QColor(m_theme->background()));
     if (status == "blocked")
-        pane.border->setStyle(QColor(m_theme->red()), 2, false);
+        pane.border->setStyle(QColor(m_theme->red()), 2);
     else if (status == "working")
-        pane.border->setStyle(QColor(m_theme->accent()), 2, true);
+        pane.border->setStyle(QColor(m_theme->accent()), 2);
     else if (status == "done")
-        pane.border->setStyle(QColor(m_theme->green()), focused ? 2 : 1, false);
+        pane.border->setStyle(QColor(m_theme->green()), focused ? 2 : 1);
     else
         // The focused pane stands out once there's more than one to tell apart.
-        pane.border->setStyle(focused ? QColor(m_theme->accent()) : quietLine(), 1, false);
+        pane.border->setStyle(focused ? QColor(m_theme->accent()) : quietLine(), 1);
 }
 
 void Workspace::programStatusChanged(Host *host, const QString &blockId, const QString &before, const QString &now) {

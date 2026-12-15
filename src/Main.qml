@@ -403,13 +403,6 @@ ApplicationWindow {
                                 color: row.statusColor
                                 border.width: 1.5
                                 border.color: window.chrome
-                                SequentialAnimation on opacity {
-                                    running: listBadge.visible && row.status === "working"
-                                    loops: Animation.Infinite
-                                    NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
-                                    NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
-                                    onRunningChanged: if (!running) listBadge.opacity = 1
-                                }
                             }
                         }
                         // Program and directory, the directory dimmed, as Rex
@@ -806,13 +799,6 @@ ApplicationWindow {
                                                     color: pill.status === "blocked" ? theme.red : pill.status === "done" ? theme.green : Material.accent
                                                     border.width: pill.hasIcon ? 1.5 : 0
                                                     border.color: pill.color.a > 0 ? pill.color : window.chrome
-                                                    SequentialAnimation on opacity {
-                                                        running: pill.status === "working"
-                                                        loops: Animation.Infinite
-                                                        NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
-                                                        NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
-                                                        onRunningChanged: if (!running) badge.opacity = 1
-                                                    }
                                                 }
                                             }
                                             Text {
