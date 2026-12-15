@@ -5,6 +5,7 @@
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QUrl>
 
 #include "terminalitem.h"
@@ -18,6 +19,10 @@ int main(int argc, char *argv[]) {
     app.setApplicationVersion("0.1.0");
     app.setDesktopFileName("orex");
     QQuickStyle::setStyle("Material");
+    // ponytail: distance-field text caches every CJK glyph at a large size in an
+    // atlas that only grows (hundreds of MB after days of Chinese titles); native
+    // glyphs are cached at the sizes drawn and stay small.
+    QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
 
     qmlRegisterType<TerminalItem>("Orex", 1, 0, "TerminalItem");
 
