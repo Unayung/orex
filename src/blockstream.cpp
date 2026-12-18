@@ -95,6 +95,8 @@ void BlockStream::setTheme(const QJsonObject &theme) {
     m_theme = theme;
     if (theme.isEmpty())
         return;
+    if (m_terminal)
+        m_terminal->setTheme(theme);
     m_rex->callBlock("set_theme",
                 {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", theme}});
 }
@@ -175,6 +177,9 @@ void BlockStream::onBinary(const QByteArray &bytes) {
             return;
         if (m_terminal && !m_terminal->restoreSnapshot(m_buffer.left(end)))
             this->end(QStringLiteral("could not read the terminal snapshot"));
+        // The snapshot carries the pty's colors, which may be another client's.
+        else if (m_terminal && !m_theme.isEmpty())
+            m_terminal->setTheme(m_theme);
         m_buffer.remove(0, end);
         m_phase = Phase::Live;
     }
@@ -214,10 +219,12 @@ void BlockStream::handleRexMessage(const QByteArray &json) {
         if (m_terminal)
             m_terminal->resizeGrid(message.value("cols").toInt(), message.value("rows").toInt());
     } else if (type == "theme") {
-        // Rex echoes the pty's colors, whoever set them, so the pane always
-        // draws what programs in it see when they ask.
+        // Rex echoes the pty's colors, which are the owner's: another client,
+        // such as the Mac app, while it owns the pane. With a theme of our
+        // own the pane keeps it, so colors don't flip with ownership; size
+        // still follows the owner.
         if (m_terminal)
-            m_terminal->setTheme(message);
+            m_terminal->setTheme(m_theme.isEmpty() ? message : m_theme);
     } else if (type == "child_exited") {
         emit childExited(message.value("exit_code").toInt());
     }
