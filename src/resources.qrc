@@ -23,5 +23,6 @@
         <file>icons/googlegemini.svg</file>
         <file>icons/opencode.svg</file>
         <file>icons/kimi.svg</file>
+        <file>icons/antigravity.svg</file>
     </qresource>
 </RCC>

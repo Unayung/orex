@@ -24,7 +24,12 @@ programs that ask the terminal for its colors get the ones you see.
 rex new work        # if the server has no sessions yet
 orex                # opens the first session
 orex work           # opens the session labeled "work"
+orex ~/code         # a new tab in ~/code, in the orex already running if there is one
 ```
+
+`rex app [FOLDER]` opens orex the same way, through `$REX_APP`. The package
+sets that for the Rex server's shells with a drop-in for `rex.service`, which
+takes effect the next time the server restarts.
 
 orex connects to `$REX_SERVER`, or to the local server's socket at
 `/run/user/$UID/rex/server.sock`.
@@ -127,7 +132,13 @@ when its last tab closes" is on; then it stays, empty, with a New Tab button.
 The focused pane's header, or the one under the pointer, has buttons to split
 it right or down, float it, zoom it, and close it, as Rex's pane headers do.
 Right-click a pane for copy, paste, split, float, zoom, and close; they act on
-that pane. Click a pane to focus it. Everything else goes to the program in the pane.
+that pane. With other hosts in `rex hosts`, the menu can also split the pane or
+open a tab on one of them (Split Right on m5, New Tab on m5), and a pane on
+another host has that host's name in its header. Open File Browser puts Rex's
+file browser next to the pane, in its directory; drag files from it onto
+another pane of the session to type their paths there, copied over first if
+that pane is on another machine. A pane that
+orex can't draw, such as one only Rex's Mac app knows, shows a card instead. Click a pane to focus it. Everything else goes to the program in the pane.
 Right-click a session or tab in the list, or a tab in the tab bar, to rename it.
 
 Click a link that a program marks as one (OSC 8) to open it in your browser.
@@ -136,14 +147,17 @@ Click a link that a program marks as one (OSC 8) to open it in your browser.
 web or mail link in your browser, a file in the desktop's app for it, fetched
 first if it's on another host. A link to localhost on another host opens
 through a forward to it (`rex forward open`), which stays until orex quits, so
-a dev server or a sign-in page there opens here. orex won't open a file that
+a dev server or a sign-in page there opens here; Close Port Forward in the
+command palette ends one sooner. orex won't open a file that
 could run a program, such as a script or a `.desktop` file.
 Point at a file path a program printed, such as an agent's `docs/report.md`,
 and it's underlined, with a look at it if it's an image; click it to fetch it
 from the pane's machine, so a pane on another host works too, and open it with
 the desktop's app for it.
-Drop files on a pane to upload them to that pane's machine; their paths are
-typed in once they arrive. A program's progress (OSC 9;4) shows as a line under
+Drop files or folders on a pane to copy them to that pane's machine; their
+paths are typed in once they arrive, and a file browser puts them in its
+folder. While they copy, the pane's header shows how much has gone; click it
+to cancel one. Servers older than API revision 52 take files but not folders. A program's progress (OSC 9;4) shows as a line under
 its pane's title bar, its own notifications (OSC 9 and 777) pop up like the
 status ones, and a bell in a pane you aren't looking at marks it with 🔔 until
 you focus it. Images that programs show with the Kitty graphics protocol, as
@@ -170,17 +184,22 @@ the one on screen, split on the side you drop it on.
 ## Settings
 
 The gear at the bottom of the session list (or Ctrl+,) opens every setting:
-text size, list width, generated titles, focus following the mouse, desktop
-notifications, copying selections to the clipboard, keeping empty sessions,
-how long Undo Close lasts, remote hosts, pairing an iPhone or iPad, muted
-sessions, and keyboard shortcuts. Changes apply right away.
+text size, list width, the cursor's thickness and rounded corners, bold text
+in bright colors, generated titles, focus following the mouse, desktop
+notifications, copying selections to the clipboard, the folder new sessions
+start in, opening orex at login, keeping empty sessions, how long Undo Close
+lasts, remote hosts, pairing another device, muted sessions, and keyboard
+shortcuts. Changes apply right away.
 
-Pair… under iPhone and iPad shows this machine's address as a QR code, as
-`rex server tailscale pair` does: in Rex for iOS, tap Pair via QR Code and scan
-it. The device has to be on the same tailnet. A server running Rex's built-in
-Tailscale gives its address itself; for one reached through a login server,
-type the login server's address there once, such as
-`https://pc.tail1234.ts.net:7297`.
+Pair… under Other devices does what `rex pair` does: it shows a pairing link
+as a QR code for Rex on an iPhone, iPad, or Mac to scan, or to copy for
+`rex pair LINK` on another computer. The link works for five minutes. When the
+device asks, orex shows the code it should show too; allow it only if they
+match. Use the Tailscale Address shows this machine's tailnet address instead,
+as `rex server tailscale pair` does, for a device on the same tailnet. A
+server running Rex's built-in Tailscale gives its address itself; for one
+reached through a login server, type the login server's address there once,
+such as `https://pc.tail1234.ts.net:7297`.
 
 ![The settings panel](docs/settings.png)
 
@@ -207,8 +226,10 @@ bin/install         # builds the package and installs it, so orex is in the laun
 
 The session list marks panes running a coding agent with its icon. Claude,
 OpenAI (Codex), GitHub Copilot, Google Gemini, OpenCode, and Kimi come from
-[Simple Icons](https://simpleicons.org) (CC0); the marks belong to their owners.
-Hermes uses the icon its desktop app installs, when it's there.
+[Simple Icons](https://simpleicons.org) (CC0), and Antigravity (`agy`) from
+[LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT, © LobeHub); the
+marks belong to their owners. Hermes uses the icon its desktop app installs,
+when it's there.
 
 ## License
 

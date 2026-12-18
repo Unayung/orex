@@ -445,7 +445,7 @@ QString Workspace::programName(const QString &blockId) const {
     const Program program = m_programs.value(blockId);
     static const QHash<QString, QString> names{
         {"claude", "Claude Code"}, {"claude-code", "Claude Code"}, {"codex", "Codex"}, {"hermes", "Hermes"}, {"gemini", "Gemini"},
-        {"opencode", "OpenCode"}, {"copilot", "Copilot"}, {"kimi", "Kimi"}, {"nvim", "Neovim"},
+        {"opencode", "OpenCode"}, {"copilot", "Copilot"}, {"kimi", "Kimi"}, {"agy", "Antigravity"}, {"nvim", "Neovim"},
         {"vim", "Vim"}, {"lazygit", "Lazygit"}, {"k9s", "K9s"}, {"docker", "Docker"}, {"ssh", "SSH"}};
     if (!program.app.isEmpty())
         return names.value(program.app, program.app);  // the app ID it reports (OSC 7501)
@@ -845,6 +845,9 @@ QVariantList Workspace::activity() const {
 static QString agentOf(const QJsonObject &process) {
     const QString text = (process.value("name").toString() + " " + process.value("argv0").toString() + " " +
                           process.value("path").toString()).toLower();
+    // Antigravity CLI's binary is agy; three letters, so only the whole name.
+    if (process.value("name").toString() == "agy" || QFileInfo(process.value("argv0").toString()).fileName() == "agy")
+        return "agy";
     static const char *agents[] = {"claude", "hermes", "codex", "opencode", "copilot", "kimi", "gemini"};
     for (const char *agent : agents)
         if (text.contains(QLatin1String(agent)))
@@ -861,7 +864,8 @@ QString Workspace::agentIcon(const QString &agent) {
         return QFile::exists(path) ? QUrl::fromLocalFile(path).toString() : QString();
     }
     static const QHash<QString, QString> files{{"claude", "claude"}, {"codex", "openai"}, {"copilot", "githubcopilot"},
-                                               {"gemini", "googlegemini"}, {"opencode", "opencode"}, {"kimi", "kimi"}};
+                                               {"gemini", "googlegemini"}, {"opencode", "opencode"}, {"kimi", "kimi"},
+                                               {"agy", "antigravity"}};
     return files.contains(agent) ? "qrc:/icons/" + files.value(agent) + ".svg" : QString();
 }
 
