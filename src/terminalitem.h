@@ -62,6 +62,11 @@ public:
 
     void paint(QPainter *painter) override;
 
+    // Rex's look settings: a bar or underline cursor's thickness in pixels
+    // (0 for one that follows the font), rounded cursor corners, and bold
+    // text in the eight basic colors drawn in their bright versions.
+    void setLook(int cursorThickness, bool roundCursor, bool boldIsBright);
+
     // For a block whose items can be dragged out, such as a file browser:
     // a left press asks for what's under it with dragRequested, and once
     // offerDrag answers, moving away drags that out as Rex items (and as

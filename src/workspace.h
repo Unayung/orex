@@ -71,6 +71,15 @@ class Workspace : public QObject {
     Q_PROPERTY(bool desktopNotifications READ desktopNotifications WRITE setDesktopNotifications NOTIFY settingsChanged)
     // Whether a selection in a pane also goes to the clipboard. Remembered.
     Q_PROPERTY(bool copyOnSelect READ copyOnSelect WRITE setCopyOnSelect NOTIFY settingsChanged)
+    // Rex's cursor and text settings, for every pane (see TerminalItem::setLook).
+    Q_PROPERTY(int cursorThickness READ cursorThickness WRITE setCursorThickness NOTIFY settingsChanged)
+    Q_PROPERTY(bool roundCursor READ roundCursor WRITE setRoundCursor NOTIFY settingsChanged)
+    Q_PROPERTY(bool boldIsBright READ boldIsBright WRITE setBoldIsBright NOTIFY settingsChanged)
+    // Where new sessions on this machine start; empty, where the pane in
+    // front is. ~ is the home folder.
+    Q_PROPERTY(QString newSessionFolder READ newSessionFolder WRITE setNewSessionFolder NOTIFY settingsChanged)
+    // Whether orex starts with the desktop, through an XDG autostart entry.
+    Q_PROPERTY(bool openAtLogin READ openAtLogin WRITE setOpenAtLogin NOTIFY settingsChanged)
     // For the settings panel: the other machines (key, label, endpoint,
     // connected, problem), and the muted sessions (key, label, host_label).
     // Rex's "Prefer generated titles": name tabs and panes after the running
@@ -98,6 +107,11 @@ class Workspace : public QObject {
     // pairAddress as a QR code image for Rex for iOS's Pair via QR Code, a
     // data URL. Empty with no address.
     Q_PROPERTY(QString pairingQr READ pairingQr NOTIFY pairingChanged)
+    // Pairing a device through a pairing link, as `rex pair` does, on this
+    // machine's server: busy while the link comes, then qr (the link as a QR
+    // code data URL); request (device_id, name, code) while a device waits
+    // for an answer; paired (its name) once allowed; or problem.
+    Q_PROPERTY(QVariantMap pairing READ pairing NOTIFY pairingChanged)
     Q_PROPERTY(QVariantList remoteHosts READ remoteHosts NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList mutedSessions READ mutedSessions NOTIFY sessionsChanged)
 
@@ -139,6 +153,19 @@ public:
     void setScrollMessages(bool on);
     bool copyOnSelect() const { return m_copyOnSelect; }
     void setCopyOnSelect(bool on);
+    int cursorThickness() const { return m_cursorThickness; }
+    void setCursorThickness(int pixels);
+    bool roundCursor() const { return m_roundCursor; }
+    void setRoundCursor(bool on);
+    bool boldIsBright() const { return m_boldIsBright; }
+    void setBoldIsBright(bool on);
+    QString newSessionFolder() const { return m_newSessionFolder; }
+    void setNewSessionFolder(const QString &folder);
+    bool openAtLogin() const;
+    void setOpenAtLogin(bool on);
+    // A new tab in a folder of this machine, as `rex app DIR` asks: in the
+    // session on screen if it is on this machine, else in a new session.
+    void openFolder(const QString &dir);
     bool keepEmptySessions() const { return m_keepEmpty; }
     void setKeepEmptySessions(bool on);
     int undoSeconds() const { return m_undoSecs; }
@@ -149,6 +176,16 @@ public:
     Q_INVOKABLE void refreshPairing();
     // Remembers the address to show; empty goes back to the server's own.
     Q_INVOKABLE void setPairAddress(const QString &address);
+    QVariantMap pairing() const { return m_pairing; }
+    // Opens the pairing window for five minutes with a new link, and
+    // watches for a device asking until it's closed.
+    Q_INVOKABLE void openPairing();
+    // Pairs the device that asked, or turns it away.
+    Q_INVOKABLE void answerPairing(bool allow);
+    // Stops new devices from asking; paired ones stay paired.
+    Q_INVOKABLE void closePairing();
+    // For a device that can't scan the code.
+    Q_INVOKABLE void copyPairingLink();
     // Hangs up on a remote host and stops reconnecting to it, or connects
     // again. Remembered across restarts, as Rex's Disconnect is.
     Q_INVOKABLE void setHostConnected(const QString &hostKey, bool connected);
@@ -318,6 +355,9 @@ private:
     QString m_tailnetUrl;  // the server's built-in Tailscale address
     QString m_pairingQr;
     void updatePairing();
+    QVariantMap m_pairing;
+    QString m_pairLink;  // holds a one-time token: never logged or saved
+    QTimer m_pairPoll;   // no event says a device asked, so server.status every second
     bool m_keepEmpty = false;
     int m_undoSecs = 60;
     void refreshHosts();
@@ -459,6 +499,13 @@ private:
     qreal m_fontSize = 12;
     bool m_desktopNotifications = true;
     bool m_copyOnSelect = true;
+    int m_cursorThickness = 0;
+    bool m_roundCursor = false;
+    bool m_boldIsBright = false;
+    QString m_newSessionFolder;
+    QString m_pendingFolder;  // waits for this machine's session list
+    bool m_localListed = false;
+    void applyLook();  // the cursor and bold settings, to every pane
     // A pane to focus once the session being selected is attached.
     QString m_pendingFocus;
     QString m_pendingTab;

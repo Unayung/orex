@@ -320,6 +320,9 @@ struct TerminalItem::Private {
     static constexpr int kBarZone = 12;
     bool barHover = false;
     bool barDrag = false;
+    int cursorThickness = 0;  // 0: follows the font
+    bool roundCursor = false;
+    bool boldIsBright = false;
     QRectF barThumb(qreal width, qreal height) const;
     void dragBar(qreal y, qreal height);
 
@@ -471,6 +474,11 @@ void TerminalItem::Private::readCell(int x, const GhosttyRenderStateColors &colo
         cell.hasBg = true;
     }
 
+    // libghostty leaves bold colors to the client: with Rex's "Bold text
+    // uses bright colors", the eight basic colors turn bright when bold.
+    if (boldIsBright && (style.flags & GHOSTTY_STYLE_FLAG_BOLD) && style.fg_color.tag == GHOSTTY_STYLE_COLOR_PALETTE &&
+        style.fg_color.value.palette < 8 && !(style.flags & GHOSTTY_STYLE_FLAG_INVERSE))
+        cell.fg = toColor(colors.palette[style.fg_color.value.palette + 8]);
     cell.font = (style.flags & GHOSTTY_STYLE_FLAG_BOLD ? 1 : 0) | (style.flags & GHOSTTY_STYLE_FLAG_ITALIC ? 2 : 0);
     cell.faint = style.flags & GHOSTTY_STYLE_FLAG_FAINT;
     cell.invisible = style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE;
@@ -1281,22 +1289,34 @@ void TerminalItem::paint(QPainter *painter)
     auto style = cursor.visual_style;
     if (!focused)
         style = GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
+    const qreal thick = d->cursorThickness > 0 ? d->cursorThickness : qMax<qreal>(2, d->lineWidth * 2);
+    const qreal radius = d->roundCursor ? qMin<qreal>(cell.width(), ch) / 4 : 0;
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, radius > 0);
+    auto fill = [&](const QRectF &r) {
+        if (radius <= 0)
+            return painter->fillRect(r, cursorColor);
+        const qreal rr = qMin(radius, qMin(r.width(), r.height()) / 2);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(cursorColor);
+        painter->drawRoundedRect(r, rr, rr);
+    };
     switch (style) {
     case GHOSTTY_CURSOR_STYLE_BAR:
-        painter->fillRect(QRectF(cell.left(), top, qMax<qreal>(2, d->lineWidth * 2), ch), cursorColor);
+        fill(QRectF(cell.left(), top, thick, ch));
         break;
     case GHOSTTY_CURSOR_STYLE_UNDERLINE:
-        painter->fillRect(QRectF(cell.left(), cell.bottom() - 2, cell.width(), 2), cursorColor);
+        fill(QRectF(cell.left(), cell.bottom() - thick, cell.width(), thick));
         break;
     case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW:
         painter->setPen(QPen(cursorColor, 1));
         painter->setBrush(Qt::NoBrush);
-        painter->drawRect(cell.adjusted(0.5, 0.5, -0.5, -0.5));
+        painter->drawRoundedRect(cell.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
         break;
     default:
         // A filled block hides the character, so it is drawn again on top in
         // the cell's background color, the way terminals invert it.
-        painter->fillRect(cell, cursorColor);
+        fill(cell);
         if (!cursorCell.text.isEmpty() && !cursorCell.invisible) {
             painter->setFont(d->fonts[cursorCell.font]);
             painter->setPen(cursorCell.bg);
@@ -1304,6 +1324,15 @@ void TerminalItem::paint(QPainter *painter)
         }
         break;
     }
+    painter->restore();
+}
+
+void TerminalItem::setLook(int cursorThickness, bool roundCursor, bool boldIsBright)
+{
+    d->cursorThickness = cursorThickness;
+    d->roundCursor = roundCursor;
+    d->boldIsBright = boldIsBright;
+    update();
 }
 
 void TerminalItem::keyPressEvent(QKeyEvent *event)

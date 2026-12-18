@@ -19,6 +19,7 @@
 #include <QQuickWindow>
 #include <QProcess>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QSysInfo>
 #include <QUuid>
 #include <QRectF>
@@ -100,10 +101,36 @@ void collectBlocks(const QJsonObject &node, QList<QPair<QString, QRectF>> &out) 
 }
 
 Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(theme) {
+    m_pairPoll.setInterval(1000);
+    connect(&m_pairPoll, &QTimer::timeout, this, [this] {
+        if (Host *local = m_hosts.value(0))
+            local->rex->call("server.status", {}, [this](const QJsonObject &status, const QJsonObject &) {
+                if (!m_pairPoll.isActive())
+                    return;
+                const QJsonObject pairing = status.value("pairing").toObject();
+                const QVariantMap request = pairing.value("request").toObject().toVariantMap();
+                if (request.isEmpty() && !pairing.contains("open_until")) {
+                    m_pairPoll.stop();
+                    m_pairing = {{"problem", tr("The pairing link expired.")}};
+                } else if (request != m_pairing.value("request").toMap()) {
+                    if (request.isEmpty())
+                        m_pairing.remove("request");  // it gave up
+                    else
+                        m_pairing.insert("request", request);
+                } else {
+                    return;
+                }
+                emit pairingChanged();
+            });
+    });
     m_focusFollowsMouse = QSettings().value("focusFollowsMouse", false).toBool();
     m_fontSize = QSettings().value("fontSize", 12.0).toDouble();
     m_desktopNotifications = QSettings().value("desktopNotifications", true).toBool();
     m_copyOnSelect = QSettings().value("copyOnSelect", true).toBool();
+    m_cursorThickness = QSettings().value("cursorThickness", 0).toInt();
+    m_roundCursor = QSettings().value("roundCursor", false).toBool();
+    m_boldIsBright = QSettings().value("boldIsBright", false).toBool();
+    m_newSessionFolder = QSettings().value("newSessionFolder").toString();
     m_preferGenerated = QSettings().value("preferGeneratedTitles", true).toBool();
     m_activityBySession = QSettings().value("activity/bySession", false).toBool();
     m_activityIdle = QSettings().value("activity/idle", false).toBool();
@@ -218,6 +245,11 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
             }
             setSessions(host, result.value("sessions").toArray());
             pickSession(host);
+            if (host->key == "local") {
+                m_localListed = true;
+                if (!m_pendingFolder.isEmpty())
+                    openFolder(std::exchange(m_pendingFolder, {}));
+            }
         });
         // The local server keeps the list of other hosts, the same list
         // `rex hosts` shows. Every server's list names the machines its
@@ -1451,6 +1483,7 @@ void Workspace::layoutPanes() {
             pane.terminal->setSelectionColor(QColor(m_theme->surface()));
             pane.terminal->setFontSize(m_fontSize);
             pane.terminal->setProperty("copyOnSelect", m_copyOnSelect);
+            pane.terminal->setLook(m_cursorThickness, m_roundCursor, m_boldIsBright);
             pane.stream = new BlockStream(m_rex, m_sessionId, blockId, pane.terminal, this);
             pane.stream->setTheme(m_theme->terminalTheme());
             connect(pane.stream, &BlockStream::ended, this, [this](const QString &reason) {
@@ -1671,6 +1704,65 @@ void Workspace::setCopyOnSelect(bool on) {
     for (const Pane &pane : std::as_const(m_panes))
         if (pane.terminal)
             pane.terminal->setProperty("copyOnSelect", on);
+    emit settingsChanged();
+}
+
+void Workspace::applyLook() {
+    for (const Pane &pane : std::as_const(m_panes))
+        if (pane.terminal)
+            pane.terminal->setLook(m_cursorThickness, m_roundCursor, m_boldIsBright);
+    emit settingsChanged();
+}
+
+void Workspace::setCursorThickness(int pixels) {
+    if (pixels == m_cursorThickness)
+        return;
+    QSettings().setValue("cursorThickness", m_cursorThickness = pixels);
+    applyLook();
+}
+
+void Workspace::setRoundCursor(bool on) {
+    if (on == m_roundCursor)
+        return;
+    QSettings().setValue("roundCursor", m_roundCursor = on);
+    applyLook();
+}
+
+void Workspace::setBoldIsBright(bool on) {
+    if (on == m_boldIsBright)
+        return;
+    QSettings().setValue("boldIsBright", m_boldIsBright = on);
+    applyLook();
+}
+
+void Workspace::setNewSessionFolder(const QString &folder) {
+    if (folder.trimmed() == m_newSessionFolder)
+        return;
+    QSettings().setValue("newSessionFolder", m_newSessionFolder = folder.trimmed());
+    emit settingsChanged();
+}
+
+static QString autostartFile() {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/autostart/orex.desktop";
+}
+
+bool Workspace::openAtLogin() const {
+    return QFile::exists(autostartFile());
+}
+
+void Workspace::setOpenAtLogin(bool on) {
+    if (on == openAtLogin())
+        return;
+    if (!on) {
+        QFile::remove(autostartFile());
+    } else {
+        QDir().mkpath(QFileInfo(autostartFile()).absolutePath());
+        QFile file(autostartFile());
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return flashStatus(tr("Couldn't write %1").arg(autostartFile()));
+        file.write("[Desktop Entry]\nType=Application\nName=orex\nComment=Rex sessions\nExec=\""
+                   + QCoreApplication::applicationFilePath().toUtf8() + "\"\n");
+    }
     emit settingsChanged();
 }
 
@@ -1940,7 +2032,7 @@ QVariantList Workspace::actions() const {
         {"session.mute", QT_TR_NOOP("Mute or Unmute Session Notifications"), ""},
         {"forward.close", QT_TR_NOOP("Close Port Forward"), ""},
         {"host.add", QT_TR_NOOP("Add Remote Host…"), ""},
-        {"pair", QT_TR_NOOP("Pair iPhone or iPad…"), ""},
+        {"pair", QT_TR_NOOP("Pair a Device…"), ""},
         {"settings", QT_TR_NOOP("Settings…"), "Ctrl+,"},
         {"font.bigger", QT_TR_NOOP("Bigger Text"), "Ctrl+="},
         {"font.smaller", QT_TR_NOOP("Smaller Text"), "Ctrl+-"},
@@ -2020,12 +2112,46 @@ void Workspace::newSession(const QString &hostKey, const QString &label) {
                 flashStatus(tr("Couldn't start a session: %1").arg(error.value("message").toString()));
         });
     };
-    // On the host on screen it starts where the pane you're in is, like a
-    // new tab; another machine has no such directory.
-    if (host == m_host)
+    // On this machine it starts in the folder Settings names, if any. On the
+    // host on screen it starts where the pane you're in is, like a new tab;
+    // another machine has no such directory.
+    QString folder = m_newSessionFolder;
+    if (folder == "~" || folder.startsWith("~/"))
+        folder = QDir::homePath() + folder.mid(1);
+    if (host->key == "local" && !folder.isEmpty())
+        create({{"block", QJsonObject{{"flavor", "com.superlogical.terminal.shell"}, {"options", QJsonObject{{"cwd", folder}}}}}});
+    else if (host == m_host)
         withNewShell(create);
     else
         create({{"block", QJsonObject{{"flavor", "com.superlogical.terminal.shell"}}}});
+}
+
+void Workspace::openFolder(const QString &dir) {
+    Host *local = m_hosts.value(0);
+    if (!local || !m_localListed) {
+        m_pendingFolder = dir;
+        return;
+    }
+    const QJsonObject shell{{"block", QJsonObject{{"flavor", "com.superlogical.terminal.shell"},
+                                                  {"options", QJsonObject{{"cwd", dir}}}}}};
+    auto failed = [this, dir](const QJsonObject &error) {
+        flashStatus(tr("Couldn't open %1: %2").arg(QDir(dir).dirName(), error.value("message").toString()));
+    };
+    if (m_host == local && !m_sessionId.isEmpty()) {
+        local->rex->call("session.new_window", {{"session_id", m_sessionId}, {"layout", shell}, {"focus", true}},
+                         [failed](const QJsonObject &, const QJsonObject &error) {
+            if (!error.isEmpty())
+                failed(error);
+        });
+        return;
+    }
+    local->rex->call("session.create", {{"initial_windows", QJsonArray{QJsonObject{{"layout", shell}}}}},
+                     [this, failed](const QJsonObject &result, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return failed(error);
+        // The new session reaches the list a moment later; select it then.
+        m_wanted = result.value("session_id").toString();
+    });
 }
 
 void Workspace::newTab(const QString &sessionId) {
@@ -3049,6 +3175,68 @@ void Workspace::refreshPairing() {
         m_tailnetUrl = result.value("tailscale").toObject().value("https").toObject().value("url").toString();
         updatePairing();
     });
+}
+
+void Workspace::openPairing() {
+    Host *local = m_hosts.value(0);
+    if (!local || m_pairing.value("busy").toBool())
+        return;
+    m_pairPoll.stop();
+    m_pairing = {{"busy", true}};
+    emit pairingChanged();
+    // Bringing pairing online can take the server up to 30 seconds.
+    local->rex->call("server.pairing.open", {}, [this, rex = local->rex](const QJsonObject &result, const QJsonObject &error) {
+        // Closed while it was coming: close the window it opened, too.
+        if (!m_pairing.value("busy").toBool())
+            return error.isEmpty() ? rex->call("server.pairing.close", {}) : void();
+        if (!error.isEmpty()) {
+            m_pairing = {{"problem", error.value("message").toString()}};
+        } else {
+            m_pairLink = result.value("link").toString();
+            m_pairing = {{"qr", qrDataUrl(m_pairLink)}};
+            m_pairPoll.start();
+        }
+        emit pairingChanged();
+    });
+}
+
+void Workspace::answerPairing(bool allow) {
+    Host *local = m_hosts.value(0);
+    const QVariantMap request = m_pairing.value("request").toMap();
+    if (!local || request.value("device_id").toString().isEmpty())
+        return;
+    local->rex->call(allow ? "server.pairing.confirm" : "server.pairing.reject",
+                     {{"device_id", request.value("device_id").toString()}},
+                     [this, allow, request](const QJsonObject &, const QJsonObject &error) {
+        if (!error.isEmpty()) {
+            m_pairPoll.stop();
+            m_pairing = {{"problem", error.value("message").toString()}};
+        } else if (allow) {
+            // Allowing one device closes the window.
+            m_pairPoll.stop();
+            m_pairLink.clear();
+            m_pairing = {{"paired", request.value("name").toString().isEmpty() ? tr("the device")
+                                                                                : request.value("name").toString()}};
+        } else {
+            m_pairing.remove("request");  // the window stays open for another
+        }
+        emit pairingChanged();
+    });
+}
+
+void Workspace::closePairing() {
+    const bool open = m_pairing.contains("qr") || m_pairing.contains("request");
+    m_pairPoll.stop();
+    m_pairLink.clear();
+    m_pairing.clear();
+    emit pairingChanged();
+    if (Host *local = m_hosts.value(0); local && open)
+        local->rex->call("server.pairing.close", {});
+}
+
+void Workspace::copyPairingLink() {
+    if (!m_pairLink.isEmpty())
+        QGuiApplication::clipboard()->setText(m_pairLink);
 }
 
 void Workspace::setPairAddress(const QString &address) {

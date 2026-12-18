@@ -1,12 +1,16 @@
 // orex — a Rex client for Omarchy: shows a Rex server's terminal sessions.
 
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStandardPaths>
 #include <QUrl>
 
 #include "terminalitem.h"
@@ -34,6 +38,23 @@ int main(int argc, char *argv[]) {
     // glyphs are cached at the sizes drawn and stay small.
     QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
 
+    // `rex app DIR` runs orex with a folder, for a new tab there. An orex
+    // already running takes it, through a socket it listens on, instead of a
+    // second window opening. Anything else on the command line is a session
+    // to show, and opens a window of its own as before.
+    const QString arg = app.arguments().value(1);
+    const bool folder = QFileInfo(arg).isAbsolute() && QFileInfo(arg).isDir();
+    const QString socketPath = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/orex.sock";
+    QLocalSocket peer;
+    peer.connectToServer(socketPath);
+    const bool running = peer.waitForConnected(500);
+    if (running && folder) {
+        peer.write(arg.toUtf8() + '\n');
+        peer.waitForBytesWritten(1000);
+        return 0;
+    }
+    peer.abort();
+
     qmlRegisterType<TerminalItem>("Orex", 1, 0, "TerminalItem");
 
     Theme theme;
@@ -50,6 +71,29 @@ int main(int argc, char *argv[]) {
     // requests still go out.
     QObject::connect(&app, &QGuiApplication::aboutToQuit, &workspace, &Workspace::shutdown);
 
-    workspace.start(app.arguments().value(1));
+    QLocalServer server;
+    if (!running) {
+        QLocalServer::removeServer(socketPath);  // left by an orex that crashed
+        server.listen(socketPath);
+    }
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QObject::connect(&server, &QLocalServer::newConnection, &server, [&server, &workspace, window] {
+        while (QLocalSocket *client = server.nextPendingConnection()) {
+            QObject::connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+            QObject::connect(client, &QLocalSocket::readyRead, client, [client, &workspace, window] {
+                while (client->canReadLine()) {
+                    const QString dir = QString::fromUtf8(client->readLine()).trimmed();
+                    if (QFileInfo(dir).isDir()) {
+                        workspace.openFolder(dir);
+                        window->requestActivate();
+                    }
+                }
+            });
+        }
+    });
+
+    workspace.start(folder ? QString() : arg);
+    if (folder)
+        workspace.openFolder(arg);
     return app.exec();
 }

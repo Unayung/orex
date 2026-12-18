@@ -22,4 +22,5 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/orex.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/orex.svg"
   install -Dm644 "$startdir/orex.desktop" "$pkgdir/usr/share/applications/orex.desktop"
+  install -Dm644 "$startdir/rex-app.conf" "$pkgdir/usr/lib/systemd/user/rex.service.d/orex.conf"
 }

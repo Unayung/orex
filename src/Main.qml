@@ -2214,6 +2214,25 @@ ApplicationWindow {
                             note: qsTr("You can also drag the list's right edge.")
                             Stepper { from: 160; to: 520; step: 10; value: sidebar.openWidth; onMoved: v => sidebar.openWidth = v }
                         }
+                        SettingRow {
+                            text: qsTr("Cursor thickness")
+                            note: qsTr("For bar and underline cursors. Auto follows the text size.")
+                            Stepper {
+                                from: 0; to: 6
+                                value: backend.cursorThickness
+                                format: v => v === 0 ? qsTr("Auto") : qsTr("%1 px").arg(v)
+                                onMoved: v => backend.cursorThickness = v
+                            }
+                        }
+                        SettingRow {
+                            text: qsTr("Rounded cursor")
+                            Switch { checked: backend.roundCursor; onToggled: backend.roundCursor = checked }
+                        }
+                        SettingRow {
+                            text: qsTr("Bold text uses bright colors")
+                            note: qsTr("Bold text in one of the eight basic colors is drawn in its bright version.")
+                            Switch { checked: backend.boldIsBright; onToggled: backend.boldIsBright = checked }
+                        }
                     }
 
                     Group {
@@ -2260,6 +2279,21 @@ ApplicationWindow {
                             text: qsTr("Copy selections to the clipboard")
                             note: qsTr("Selected text always goes to the primary selection for middle-click paste.")
                             Switch { checked: backend.copyOnSelect; onToggled: backend.copyOnSelect = checked }
+                        }
+                        SettingRow {
+                            text: qsTr("Open at login")
+                            note: qsTr("Start orex with the desktop.")
+                            Switch { checked: backend.openAtLogin; onToggled: backend.openAtLogin = checked }
+                        }
+                        SettingRow {
+                            text: qsTr("New sessions start in")
+                            note: qsTr("A folder on this machine, such as ~/code. Empty, where the pane in front is.")
+                            TextField {
+                                implicitWidth: 180
+                                text: backend.newSessionFolder
+                                placeholderText: qsTr("The pane's folder")
+                                onEditingFinished: backend.newSessionFolder = text
+                            }
                         }
                         SettingRow {
                             text: qsTr("Keep a session when its last tab closes")
@@ -2316,10 +2350,10 @@ ApplicationWindow {
                     }
 
                     Group {
-                        title: qsTr("iPhone and iPad")
+                        title: qsTr("Other devices")
                         SettingRow {
                             text: qsTr("Pair a device")
-                            note: qsTr("Rex for iOS scans a code from here to reach this machine's sessions.")
+                            note: qsTr("Rex on an iPhone, iPad, or another computer uses a link from here to reach this machine's sessions.")
                             SmallButton { text: qsTr("Pair…"); highlighted: true; onClicked: { settingsPanel.close(); pairDialog.begin() } }
                         }
                     }
@@ -2429,11 +2463,16 @@ ApplicationWindow {
         }
     }
 
-    // Shows the address Rex for iOS adds to reach this machine, as a QR code
-    // for its Pair via QR Code, the way `rex server tailscale pair` does.
+    // Pairs another device with this machine's server, as `rex pair` does:
+    // a link to scan, then the code the device shows, to check. Or, for a
+    // device on the same Tailscale network, the server's address there, as
+    // `rex server tailscale pair` shows it.
     Popup {
         id: pairDialog
-        function begin() { open(); backend.refreshPairing() }
+        property bool tailnet: false
+        readonly property var p: backend.pairing
+        function begin() { tailnet = false; open(); backend.openPairing(); backend.refreshPairing() }
+        onClosed: backend.closePairing()
         anchors.centerIn: Overlay.overlay
         width: 380
         modal: true
@@ -2444,9 +2483,75 @@ ApplicationWindow {
             anchors.left: parent.left
             anchors.right: parent.right
             spacing: 14
-            Label { text: qsTr("Pair iPhone or iPad"); font.pixelSize: 18; font.weight: Font.DemiBold }
+            Label { text: qsTr("Pair a Device"); font.pixelSize: 18; font.weight: Font.DemiBold }
+
+            // The pairing link, until a device asks with it.
+            BusyIndicator {
+                visible: !pairDialog.tailnet && (pairDialog.p.busy ?? false)
+                running: visible
+                Layout.alignment: Qt.AlignHCenter
+            }
             Image {
-                visible: backend.pairingQr.length > 0
+                visible: !pairDialog.tailnet && (pairDialog.p.qr ?? "").length > 0 && !pairDialog.p.request
+                source: pairDialog.p.qr ?? ""
+                smooth: false
+                Layout.preferredWidth: 288
+                Layout.preferredHeight: 288
+                Layout.alignment: Qt.AlignHCenter
+            }
+            Label {
+                visible: !pairDialog.tailnet && (pairDialog.p.qr ?? "").length > 0 && !pairDialog.p.request
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.7
+                text: qsTr("Scan this with Rex on the other device, or run rex pair there with the link. It works for five minutes.")
+            }
+
+            // A device asked: its code, to check against the one it shows.
+            Label {
+                visible: !pairDialog.tailnet && !!pairDialog.p.request
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("%1 wants to pair.").arg(pairDialog.p.request?.name || qsTr("A device"))
+            }
+            Label {
+                visible: !pairDialog.tailnet && !!pairDialog.p.request
+                Layout.alignment: Qt.AlignHCenter
+                font.pixelSize: 34
+                font.family: "monospace"
+                text: (pairDialog.p.request?.code ?? "").replace(/^(\d{3})(\d{3})$/, "$1 $2")
+            }
+            Label {
+                visible: !pairDialog.tailnet && !!pairDialog.p.request
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.7
+                text: qsTr("Allow it only if the device shows the same code.")
+            }
+            RowLayout {
+                visible: !pairDialog.tailnet && !!pairDialog.p.request
+                Layout.alignment: Qt.AlignRight
+                Button { flat: true; text: qsTr("Reject"); onClicked: backend.answerPairing(false) }
+                Button { highlighted: true; text: qsTr("Allow"); onClicked: backend.answerPairing(true) }
+            }
+
+            Label {
+                visible: !pairDialog.tailnet && (pairDialog.p.paired ?? "").length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("Paired with %1.").arg(pairDialog.p.paired ?? "")
+            }
+            Label {
+                visible: !pairDialog.tailnet && (pairDialog.p.problem ?? "").length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: theme.red
+                text: pairDialog.p.problem ?? ""
+            }
+
+            // The Tailscale address instead.
+            Image {
+                visible: pairDialog.tailnet && backend.pairingQr.length > 0
                 source: backend.pairingQr
                 smooth: false
                 Layout.preferredWidth: 288
@@ -2455,6 +2560,7 @@ ApplicationWindow {
             }
             TextField {
                 id: pairField
+                visible: pairDialog.tailnet
                 Layout.fillWidth: true
                 text: backend.pairAddress
                 placeholderText: "https://pc.tail1234.ts.net:7297"
@@ -2465,6 +2571,7 @@ ApplicationWindow {
                 }
             }
             Label {
+                visible: pairDialog.tailnet
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.7
@@ -2472,7 +2579,28 @@ ApplicationWindow {
                       ? qsTr("In Rex for iOS, tap Pair via QR Code and scan this. The device must be on the same Tailscale network.")
                       : qsTr("This machine's server isn't on Tailscale itself. Enter the address other devices reach it at, such as its login server's.")
             }
-            Button { Layout.alignment: Qt.AlignRight; flat: true; text: qsTr("Done"); onClicked: pairDialog.close() }
+
+            RowLayout {
+                Button {
+                    flat: true
+                    text: pairDialog.tailnet ? qsTr("Use a Pairing Link") : qsTr("Use the Tailscale Address")
+                    onClicked: pairDialog.tailnet = !pairDialog.tailnet
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    flat: true
+                    visible: !pairDialog.tailnet && (pairDialog.p.qr ?? "").length > 0 && !pairDialog.p.request
+                    text: qsTr("Copy Link")
+                    onClicked: backend.copyPairingLink()
+                }
+                Button {
+                    flat: true
+                    visible: !pairDialog.tailnet && (pairDialog.p.problem ?? "").length > 0
+                    text: qsTr("New Link")
+                    onClicked: backend.openPairing()
+                }
+                Button { flat: true; text: qsTr("Done"); onClicked: pairDialog.close() }
+            }
         }
     }
 
