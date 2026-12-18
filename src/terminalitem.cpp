@@ -481,7 +481,9 @@ void TerminalItem::Private::readCell(int x, const GhosttyRenderStateColors &colo
         cell.fg = toColor(colors.palette[style.fg_color.value.palette + 8]);
     cell.font = (style.flags & GHOSTTY_STYLE_FLAG_BOLD ? 1 : 0) | (style.flags & GHOSTTY_STYLE_FLAG_ITALIC ? 2 : 0);
     cell.faint = style.flags & GHOSTTY_STYLE_FLAG_FAINT;
-    cell.invisible = style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE;
+    // Kitty's Unicode placeholders (U+10EEEE, as Claude Code shows images)
+    // only mark where an image goes; the image is drawn there instead.
+    cell.invisible = (style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) || cell.text.startsWith(QStringLiteral("\U0010EEEE"));
     cell.strike = style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH;
     cell.underline = GHOSTTY_STYLE_UNDERLINE(style) != GHOSTTY_SGR_UNDERLINE_NONE;
     switch (style.underline_color.tag) {
