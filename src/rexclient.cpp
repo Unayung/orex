@@ -217,6 +217,7 @@ void RexClient::onText(const QByteArray &utf8) {
     if (type == "welcome") {
         const QJsonObject client = message.value("client").toObject();
         m_token = client.value("reconnect_token").toString();
+        m_clientId = client.value("id").toString();
         m_resumed = client.value("resumed").toBool();
         m_revision = message.value("api_revision").toInt();
         m_live = true;

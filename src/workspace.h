@@ -504,6 +504,10 @@ private:
     bool m_boldIsBright = false;
     QString m_newSessionFolder;
     QString m_pendingFolder;  // waits for this machine's session list
+    // Panes another client, such as the Mac app, took from orex: they have
+    // its size and colors until you use orex again (see eventFilter).
+    QSet<QString> m_lent;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     bool m_localListed = false;
     void applyLook();  // the cursor and bold settings, to every pane
     // A pane to focus once the session being selected is attached.

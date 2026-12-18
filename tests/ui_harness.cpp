@@ -16,6 +16,7 @@
 #include <QFile>
 #include <QTimer>
 
+#include "../src/blockstream.h"
 #include "../src/terminalitem.h"
 #include "../src/theme.h"
 #include "../src/workspace.h"
@@ -76,6 +77,13 @@ int main(int argc, char *argv[]) {
     for (const QString &step : qEnvironmentVariable("OREX_QML").split(',', Qt::SkipEmptyParts))
         QTimer::singleShot(step.section(':', 0, 0).toInt(), [window, action = step.section(':', 1)] {
             QMetaObject::invokeMethod(window, "run", Q_ARG(QVariant, action));
+        });
+    // Takes every pane back at each "ms", as coming back to orex's window does.
+    for (const QString &at : qEnvironmentVariable("OREX_CLAIM").split(',', Qt::SkipEmptyParts))
+        QTimer::singleShot(at.toInt(), &workspace, [&workspace] {
+            qInfo() << "claim all";
+            for (BlockStream *stream : workspace.findChildren<BlockStream *>())
+                stream->claim();
         });
     // Sets a Workspace property by "ms:name=value", as Settings does.
     for (const QString &step : qEnvironmentVariable("OREX_SET").split(',', Qt::SkipEmptyParts))

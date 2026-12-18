@@ -970,8 +970,10 @@ Workspace::Host *Workspace::hostOf(const QString &sessionId) const {
 void Workspace::setPaneArea(QQuickItem *area) {
     m_area = area;
     // Coming back to orex from the Mac app takes the visible panes back, so
-    // they fit this window again.
-    if (QQuickWindow *window = area->window())
+    // they fit this window again. When the Mac is another computer, orex's
+    // window never stops being active, so using orex counts too.
+    if (QQuickWindow *window = area->window()) {
+        window->installEventFilter(this);
         connect(window, &QWindow::activeChanged, this, [this, window] {
             if (!window->isActive())
                 return;
@@ -979,9 +981,23 @@ void Workspace::setPaneArea(QQuickItem *area) {
                 if (pane.stream && pane.terminal && pane.terminal->isVisible())
                     pane.stream->claim();
         });
+    }
     connect(area, &QQuickItem::widthChanged, this, &Workspace::layoutPanes);
     connect(area, &QQuickItem::heightChanged, this, &Workspace::layoutPanes);
     layoutPanes();
+}
+
+bool Workspace::eventFilter(QObject *watched, QEvent *event) {
+    const auto type = event->type();
+    if (!m_lent.isEmpty() &&
+        (type == QEvent::KeyPress || type == QEvent::MouseButtonPress || type == QEvent::Wheel)) {
+        for (const QString &blockId : std::exchange(m_lent, {})) {
+            const Pane pane = m_panes.value(blockId);
+            if (pane.stream && pane.terminal && pane.terminal->isVisible())
+                pane.stream->claim();
+        }
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 QVariantList Workspace::windows() const {
@@ -1224,6 +1240,15 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
         const QString innerType = inner.value("type").toString();
         if (innerType == "session_label_changed") {
             refreshSessions(host);
+        } else if (innerType == "block_owner_changed") {
+            const QJsonObject change = inner.value("payload").toObject();
+            const QString blockId = change.value("block_id").toString();
+            const QString owner = change.value("owner").toString();
+            if (host == m_host && payload.value("session_id").toString() == m_sessionId && !owner.isEmpty() &&
+                owner != host->rex->clientId())
+                m_lent.insert(blockId);
+            else
+                m_lent.remove(blockId);
         } else if (innerType == "session_view_changed") {
             const QString sessionId = payload.value("session_id").toString();
             const qint64 revision = inner.value("payload").toObject().value("revision").toInteger();

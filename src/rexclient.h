@@ -55,6 +55,7 @@ public:
     bool live() const { return m_live; }
     // The API revision the server picked in its welcome.
     int revision() const { return m_revision; }
+    QString clientId() const { return m_clientId; }  // this connection's client
 
 signals:
     void ready();
@@ -80,6 +81,7 @@ private:
     bool m_live = false;
     bool m_resumed = false;
     int m_revision = 0;
+    QString m_clientId;
     QString m_token;        // the newest reconnect token; never logged
     // Counts open() calls, so a retry queued for an older one is dropped.
     quint64 m_generation = 0;
