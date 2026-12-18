@@ -12,7 +12,7 @@
 
 // The API revision this client was written against. The server translates
 // older and newer shapes, so this only moves when orex uses something new.
-static constexpr int kApiRevision = 37; // 13: download_begin; 37: undoable closes, client.undo_close
+static constexpr int kApiRevision = 52; // 13: download_begin; 37: undoable closes; 52: block host, ui, drag, drop
 
 RexClient::RexClient(QObject *parent) : QObject(parent) {
     connect(&m_ws, &WsClient::opened, this, [this] {
@@ -206,6 +206,11 @@ void RexClient::call(const QString &method, const QJsonObject &payload, Callback
     m_ws.sendText(QJsonDocument(request).toJson(QJsonDocument::Compact));
 }
 
+void RexClient::callBlock(const QString &method, QJsonObject payload, Callback done) {
+    payload.insert("method", method);
+    call("block.method", payload, std::move(done));
+}
+
 void RexClient::onText(const QByteArray &utf8) {
     const QJsonObject message = QJsonDocument::fromJson(utf8).object();
     const QString type = message.value("type").toString();
@@ -213,6 +218,7 @@ void RexClient::onText(const QByteArray &utf8) {
         const QJsonObject client = message.value("client").toObject();
         m_token = client.value("reconnect_token").toString();
         m_resumed = client.value("resumed").toBool();
+        m_revision = message.value("api_revision").toInt();
         m_live = true;
         emit ready();
     } else if (type == "response") {

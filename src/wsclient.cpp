@@ -19,6 +19,9 @@ WsClient::WsClient(QObject *parent) : QObject(parent) {
 
     connect(&m_local, &QLocalSocket::connected, this, [this] { m_local.write(m_request); });
     connect(&m_local, &QLocalSocket::readyRead, this, &WsClient::onReadyRead);
+    connect(&m_local, &QLocalSocket::bytesWritten, this, &WsClient::written);
+    connect(&m_net, &QSslSocket::bytesWritten, this, &WsClient::written);
+    connect(&m_net, &QSslSocket::encryptedBytesWritten, this, &WsClient::written);
     connect(&m_local, &QLocalSocket::disconnected, this, [this] { fail(1006, QStringLiteral("connection lost")); });
     connect(&m_local, &QLocalSocket::errorOccurred, this,
             [this](QLocalSocket::LocalSocketError) { fail(1006, m_local.errorString()); });
@@ -270,4 +273,8 @@ void WsClient::sendFrame(int opcode, const QByteArray &payload) {
         masked[i] = char(masked[i] ^ mask[i % 4]);
     frame += masked;
     m_io->write(frame);
+}
+
+qint64 WsClient::bufferedBytes() const {
+    return m_io->bytesToWrite() + (m_io == &m_net ? m_net.encryptedBytesToWrite() : 0);
 }

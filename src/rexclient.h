@@ -35,6 +35,10 @@ public:
     // lost connection, this doesn't emit closed().
     void close();
     void call(const QString &method, const QJsonObject &payload, Callback done = {});
+    // Calls a block's own method by its short name, such as "resize", with
+    // session_id, block_id, and args in `payload`. It reaches whichever
+    // creator made the block: a file browser takes terminal calls too.
+    void callBlock(const QString &method, QJsonObject payload, Callback done = {});
 
     // The endpoint the control connection reached, valid after ready().
     Endpoint endpoint() const { return m_endpoint; }
@@ -49,6 +53,8 @@ public:
     bool resumed() const { return m_resumed; }
     // Welcomed, and not closed since.
     bool live() const { return m_live; }
+    // The API revision the server picked in its welcome.
+    int revision() const { return m_revision; }
 
 signals:
     void ready();
@@ -73,7 +79,8 @@ private:
     bool m_opened = false;
     bool m_live = false;
     bool m_resumed = false;
-    QString m_token;         // the newest reconnect token; never logged
+    int m_revision = 0;
+    QString m_token;        // the newest reconnect token; never logged
     // Counts open() calls, so a retry queued for an older one is dropped.
     quint64 m_generation = 0;
     QHash<QString, Callback> m_pending;

@@ -55,6 +55,7 @@ ApplicationWindow {
         if (id === "palette") picker.show("actions")
         else if (id === "session.switch") picker.show("sessions")
         else if (id === "activity") picker.show("activity")
+        else if (id === "forward.close") picker.show("forwards")
         else if (id === "help") help.open()
         else if (id === "sidebar.toggle") sidebar.open = !sidebar.open
         else if (id === "sidebar.activity") { sidebar.open = true; backend.activityOnly = !backend.activityOnly }
@@ -1003,6 +1004,33 @@ ApplicationWindow {
                         toTabBar = false
                     }
 
+                    // A pane orex has no way to draw, such as a kind newer than
+                    // it: a card in its place that says so.
+                    Repeater {
+                        model: backend.paneSlots.filter(s => (s.placeholder ?? "").length > 0)
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property color fg: Qt.color(theme.foreground)
+                            x: modelData.x
+                            y: modelData.y
+                            width: modelData.width
+                            height: modelData.height
+                            z: modelData.z
+                            radius: 10
+                            color: Qt.rgba(fg.r, fg.g, fg.b, 0.03)
+                            border.color: modelData.focused ? Material.accent : Qt.rgba(fg.r, fg.g, fg.b, 0.12)
+                            Label {
+                                anchors.centerIn: parent
+                                width: parent.width - 32
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                text: parent.modelData.placeholder
+                                color: theme.foreground
+                                opacity: 0.6
+                            }
+                        }
+                    }
+
                     // Each pane's title bar: its agent's icon and the title the
                     // program set, such as Claude Code's summary of the task. With
                     // more than one pane the whole bar is the handle you move the
@@ -1079,12 +1107,18 @@ ApplicationWindow {
                             Label {
                                 anchors.verticalCenter: parent.verticalCenter
                                 x: headerIcon.visible ? 28 : 8
-                                // Stops short of the grip in the middle and the actions.
+                                // Stops short of the grip in the middle, the uploads, and the actions.
                                 width: Math.min(bar.draggable ? parent.width / 2 - x - 16 : parent.width - x - 8,
-                                                bar.showActions ? actions.x - x - 8 : parent.width)
+                                                uploadsButton.visible ? uploadsButton.x - x - 8
+                                                : bar.showActions ? actions.x - x - 8 : parent.width)
                                 elide: Text.ElideRight
                                 textFormat: Text.StyledText
-                                text: (bar.modelData.rang ? "🔔 " : "") + window.titleMarkup("<b>" + window.esc(bar.modelData.name || bar.modelData.title || "") + "</b>", bar.modelData.detail, true)
+                                // A pane that runs on another machine than its
+                                // session's server starts with that machine's name.
+                                text: (bar.modelData.rang ? "🔔 " : "")
+                                      + ((bar.modelData.host ?? "").length > 0
+                                         ? "<font color=\"" + bar.accent + "\">" + window.esc(bar.modelData.host) + "</font> " : "")
+                                      + window.titleMarkup("<b>" + window.esc(bar.modelData.name || bar.modelData.title || "") + "</b>", bar.modelData.detail, true)
                                 font.pixelSize: 13
                                 color: theme.foreground
                                 opacity: (bar.modelData.focused ?? false) ? 0.95 : 0.6
@@ -1106,6 +1140,46 @@ ApplicationWindow {
                                         opacity: bar.lit ? 1 : 0.35
                                     }
                                 }
+                            }
+
+                            // Files on their way to the pane's machine, as Rex's
+                            // uploads button shows them: how far along, and a
+                            // menu to cancel each.
+                            Rectangle {
+                                id: uploadsButton
+                                readonly property var list: bar.modelData.uploads ?? []
+                                // Bytes, not a share: a folder's size isn't known up front.
+                                readonly property real sent: list.reduce((n, u) => n + u.sent, 0)
+                                visible: list.length > 0
+                                anchors.right: bar.showActions ? actions.left : parent.right
+                                anchors.rightMargin: 6
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: uploadsLabel.implicitWidth + 16
+                                height: 20
+                                radius: 10
+                                color: Qt.rgba(bar.accent.r, bar.accent.g, bar.accent.b, uploadsHover.hovered ? 0.3 : 0.18)
+                                Label {
+                                    id: uploadsLabel
+                                    anchors.centerIn: parent
+                                    font.pixelSize: 11
+                                    color: theme.foreground
+                                    text: "↑ " + (uploadsButton.list.length > 1 ? uploadsButton.list.length + " · " : "")
+                                          + Qt.locale().formattedDataSize(uploadsButton.sent)
+                                }
+                                HoverHandler { id: uploadsHover; cursorShape: Qt.PointingHandCursor }
+                                TapHandler {
+                                    onTapped: {
+                                        // Not on the button itself: every slot change
+                                        // rebuilds the title bars, which would take the
+                                        // menu with them.
+                                        const p = uploadsButton.mapToItem(paneArea, 0, uploadsButton.height + 4)
+                                        uploadsMenu.blockId = bar.modelData.block_id
+                                        uploadsMenu.popup(paneArea, p.x, p.y)
+                                    }
+                                }
+                                ToolTip.text: qsTr("Uploads")
+                                ToolTip.visible: uploadsHover.hovered
+                                ToolTip.delay: 500
                             }
 
                             Row {
@@ -1282,9 +1356,12 @@ ApplicationWindow {
                         property bool floating
                         property bool zoomed
                         property bool muted
+                        // Splits and tabs on the other machines the session's server knows.
+                        property var elsewhere: []
+                        property bool browser
                         z: 6000
                         background: Rectangle {
-                            implicitWidth: 200
+                            implicitWidth: 240  // room for "New Tab on This machine"
                             color: Qt.lighter(theme.background, 1.6)
                             border.color: theme.surface
                             radius: Math.min(6, theme.radius)
@@ -1297,6 +1374,10 @@ ApplicationWindow {
                                 paneMenu.floating = floating
                                 paneMenu.zoomed = zoomed
                                 paneMenu.muted = backend.isPaneMuted(blockId)
+                                paneMenu.browser = backend.hasFileBrowser()
+                                const hosts = backend.paneHosts(blockId)
+                                paneMenu.elsewhere = hosts.map(h => ({text: qsTr("Split Right on %1").arg(h.label), action: "pane.split.right", host: h.id}))
+                                    .concat(hosts.map(h => ({text: qsTr("New Tab on %1").arg(h.label), action: "tab.new", host: h.id})))
                                 paneMenu.popup(paneArea, x, y)
                             }
                         }
@@ -1308,6 +1389,23 @@ ApplicationWindow {
                         MenuItem { text: qsTr("Split Left"); onTriggered: paneMenu.run("pane.split.left") }
                         MenuItem { text: qsTr("Split Down"); onTriggered: paneMenu.run("pane.split.down") }
                         MenuItem { text: qsTr("Split Up"); onTriggered: paneMenu.run("pane.split.up") }
+                        MenuItem {
+                            text: qsTr("Open File Browser")
+                            visible: paneMenu.browser
+                            height: visible ? implicitHeight : 0
+                            onTriggered: paneMenu.run("pane.file_browser")
+                        }
+                        Instantiator {
+                            model: paneMenu.elsewhere
+                            delegate: MenuItem {
+                                required property var modelData
+                                text: modelData.text
+                                onTriggered: backend.openOnHost(paneMenu.blockId, modelData.action, modelData.host)
+                            }
+                            // Right after Open File Browser, the eighth item.
+                            onObjectAdded: (index, object) => paneMenu.insertItem(8 + index, object)
+                            onObjectRemoved: (index, object) => paneMenu.removeItem(object)
+                        }
                         MenuSeparator {}
                         MenuItem { text: paneMenu.floating ? qsTr("Dock") : qsTr("Float"); onTriggered: paneMenu.run("pane.float") }
                         MenuItem { text: paneMenu.zoomed ? qsTr("Unzoom") : qsTr("Zoom"); onTriggered: paneMenu.run("pane.zoom") }
@@ -1318,6 +1416,34 @@ ApplicationWindow {
                         }
                         MenuSeparator {}
                         MenuItem { text: qsTr("Close Pane"); onTriggered: paneMenu.run("pane.close") }
+                    }
+
+                    // A pane's uploads, each with how far along it is; pick one
+                    // to cancel it.
+                    Menu {
+                        id: uploadsMenu
+                        property string blockId
+                        readonly property var list: (backend.paneSlots.find(s => s.block_id === blockId) ?? {}).uploads ?? []
+                        z: 6000
+                        margins: 8  // pushed back inside the window at the right edge
+                        onListChanged: if (list.length === 0) close()
+                        background: Rectangle {
+                            implicitWidth: 300
+                            color: Qt.lighter(theme.background, 1.6)
+                            border.color: theme.surface
+                            radius: Math.min(6, theme.radius)
+                        }
+                        Instantiator {
+                            model: uploadsMenu.list
+                            delegate: MenuItem {
+                                required property var modelData
+                                text: qsTr("Cancel %1 (%2 sent)").arg(modelData.name)
+                                      .arg(Qt.locale().formattedDataSize(modelData.sent))
+                                onTriggered: backend.cancelUpload(uploadsMenu.blockId, modelData.id)
+                            }
+                            onObjectAdded: (index, object) => uploadsMenu.insertItem(index, object)
+                            onObjectRemoved: (index, object) => uploadsMenu.removeItem(object)
+                        }
                     }
 
                     // A small picture of the pane being dragged, under the
@@ -1572,6 +1698,7 @@ ApplicationWindow {
         property var items: mode === "actions"
             ? backend.actions.filter(a => a.id !== "palette")
             : mode === "activity" ? backend.activity
+            : mode === "forwards" ? backend.forwards
             : backend.sessionChoices.filter(s => s.kind === "session")
                 .map(s => ({ id: s.session_id, title: s.label, shortcut: s.host === "local" ? "" : s.host_label }))
         readonly property var shown: items.filter(i => (i.title + " " + i.shortcut).toLowerCase().includes(query.text.toLowerCase()))
@@ -1582,6 +1709,7 @@ ApplicationWindow {
             if (!item) return
             if (mode === "actions") window.run(item.id)
             else if (mode === "activity") backend.focusPane(item.session_id, item.id)
+            else if (mode === "forwards") backend.closeForward(item.id)
             else backend.selectSession(item.id)
         }
 
@@ -1599,7 +1727,8 @@ ApplicationWindow {
                 id: query
                 Layout.fillWidth: true
                 placeholderText: picker.mode === "actions" ? qsTr("Run an action")
-                               : picker.mode === "activity" ? qsTr("Go to an agent") : qsTr("Go to a session")
+                               : picker.mode === "activity" ? qsTr("Go to an agent")
+                               : picker.mode === "forwards" ? qsTr("Close a port forward") : qsTr("Go to a session")
                 Keys.onDownPressed: list.incrementCurrentIndex()
                 Keys.onUpPressed: list.decrementCurrentIndex()
                 onAccepted: picker.choose(picker.shown[list.currentIndex])
@@ -1643,8 +1772,8 @@ ApplicationWindow {
                 }
                 Label {
                     anchors.centerIn: parent
-                    visible: picker.mode === "activity" && list.count === 0
-                    text: qsTr("No agents are running")
+                    visible: (picker.mode === "activity" || picker.mode === "forwards") && list.count === 0
+                    text: picker.mode === "forwards" ? qsTr("orex has no port forwards open") : qsTr("No agents are running")
                     opacity: 0.6
                 }
             }

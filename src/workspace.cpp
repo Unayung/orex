@@ -220,9 +220,17 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
             pickSession(host);
         });
         // The local server keeps the list of other hosts, the same list
-        // `rex hosts` shows.
-        if (host->key == "local")
+        // `rex hosts` shows. Every server's list names the machines its
+        // blocks may run on.
+        if (host->key == "local") {
             refreshHosts();
+            host->rex->call("server.status", {}, [this](const QJsonObject &status, const QJsonObject &) {
+                if (!status.value("host_id").toString().isEmpty())
+                    m_localHostId = status.value("host_id").toString();
+            });
+        } else {
+            fetchPeers(host);
+        }
         // What other clients may ask of orex: `rex open`, and $BROWSER, which
         // Rex terminals set to rex-open, reach it through client.url.open.
         host->rex->call("client.keymap", {{"server_actions", "none"}, {"actions", QJsonArray{QJsonObject{
@@ -294,15 +302,17 @@ void Workspace::refreshHosts() {
     Host *local = m_hosts.value(0);
     if (!local)
         return;
-    local->rex->call("hosts.list", {}, [this](const QJsonObject &result, const QJsonObject &error) {
+    local->rex->call("hosts.list", {}, [this, local](const QJsonObject &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return;
         QSet<QString> listed;
+        local->peers.clear();
         for (const QJsonValue &value : result.value("hosts").toArray()) {
             const QJsonObject h = value.toObject();
             const QString key = h.value("id").toString();
             const QString endpoint = h.value("endpoints").toArray().first().toString();
             listed.insert(key);
+            local->peers.insert(key, h);
             Host *known = nullptr;
             for (Host *host : std::as_const(m_hosts))
                 if (host->key == key)
@@ -338,6 +348,43 @@ void Workspace::refreshHosts() {
         }
         rebuildSessions();
     });
+}
+
+void Workspace::fetchPeers(Host *host) {
+    host->rex->call("hosts.list", {}, [this, host](const QJsonObject &result, const QJsonObject &error) {
+        if (!error.isEmpty() || !m_hosts.contains(host))
+            return;
+        host->peers.clear();
+        for (const QJsonValue &value : result.value("hosts").toArray())
+            host->peers.insert(value.toObject().value("id").toString(), value.toObject());
+        layoutPanes();
+    });
+}
+
+QJsonObject Workspace::blockInfo(const Host *host, const QString &sessionId, const QString &blockId) const {
+    const QJsonObject view = host == m_host && sessionId == m_sessionId ? m_view : host->views.value(sessionId);
+    for (const QJsonValue &w : view.value("windows").toArray())
+        for (const QJsonValue &l : w.toObject().value("layers").toArray())
+            for (const QJsonValue &b : l.toObject().value("blocks").toArray())
+                if (b.toObject().value("block_id").toString() == blockId)
+                    return b.toObject();
+    return {};
+}
+
+QJsonObject Workspace::blockHost(const Host *host, const QString &sessionId, const QString &blockId) const {
+    const QString id = blockInfo(host, sessionId, blockId).value("host").toString();
+    if (id.isEmpty())
+        return {};
+    // A host the server has since dropped from its list still ran the block.
+    return host->peers.value(id, QJsonObject{{"id", id}, {"label", tr("another host")}});
+}
+
+bool Workspace::drawable(const Host *host, const QJsonObject &block) const {
+    // ponytail: ui came in after revision 46, somewhere up to 52; a server
+    // in between that leaves it out is taken to predate it, as before.
+    if (!block.contains("ui"))
+        return host->rex->revision() < 52;
+    return block.value("ui").toArray().contains("terminal");
 }
 
 void Workspace::setSessions(Host *host, const QJsonArray &sessions) {
@@ -787,7 +834,7 @@ QString Workspace::agentIcon(const QString &agent) {
 }
 
 void Workspace::fetchAgent(Host *host, const QString &sessionId, const QString &blockId) {
-    host->rex->call("com.superlogical.terminal.process",
+    host->rex->callBlock("process",
                     {{"session_id", sessionId}, {"block_id", blockId}, {"args", QJsonObject{}}},
                     [this, host, blockId](const QJsonObject &result, const QJsonObject &error) {
         if (!error.isEmpty())
@@ -828,7 +875,7 @@ void Workspace::fetchSessionView(Host *host, const QString &sessionId) {
                         continue;
                     m_titles.insert(blockId, QString()); // asked; the block events keep both current
                     const QJsonObject target{{"session_id", sessionId}, {"block_id", blockId}, {"args", QJsonObject{}}};
-                    host->rex->call("com.superlogical.terminal.title", target,
+                    host->rex->callBlock("title", target,
                                     [this, blockId](const QJsonObject &result, const QJsonObject &) {
                         const QString title = result.value("title").toString();
                         if (!title.isEmpty()) {
@@ -838,7 +885,7 @@ void Workspace::fetchSessionView(Host *host, const QString &sessionId) {
                     });
                     fetchAgent(host, sessionId, blockId);
                     // A status reported before orex connected comes only from here.
-                    host->rex->call("com.superlogical.terminal.program_status", target,
+                    host->rex->callBlock("program_status", target,
                                     [this, host, blockId](const QJsonObject &result, const QJsonObject &) {
                         const QJsonArray records = result.value("records").toArray();
                         if (!records.isEmpty()) {
@@ -1105,8 +1152,11 @@ void Workspace::shutdown() { closeAllPanes(); }
 void Workspace::onEvent(Host *host, const QJsonObject &event) {
     const QString type = event.value("type").toString();
     const QJsonObject payload = event.value("payload").toObject();
-    if (type == "hosts_changed" && host->key == "local") {
-        refreshHosts();
+    if (type == "hosts_changed") {
+        if (host->key == "local")
+            refreshHosts();
+        else
+            fetchPeers(host);
     } else if (type == "client_perform_requested") {
         performRequested(host, payload);
     } else if (type == "session_created" || type == "session_moved") {
@@ -1198,7 +1248,7 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
                 const QUrl url(block.value("payload").toObject().value("url").toString());
                 const bool ours = QDateTime::currentMSecsSinceEpoch() - m_clickedAt.take(blockId) < 3000;
                 if (ours && QStringList{"http", "https", "mailto"}.contains(url.scheme()))
-                    openLink(host, payload.value("session_id").toString(), url);
+                    openLink(host, payload.value("session_id").toString(), blockId, url);
             } else if (name == "desktop_notification") {
                 const QJsonObject n = block.value("payload").toObject();
                 notify(host, blockId, n.value("title").toString(), n.value("body").toString(), false);
@@ -1376,6 +1426,21 @@ void Workspace::layoutPanes() {
     QVariantList slotList;
     for (const Place &place : std::as_const(places)) {
         const QString blockId = place.blockId;
+        // A pane on another machine (`rex split --host`) says which.
+        const QString hostLabel = blockHost(m_host, m_sessionId, blockId).value("label").toString();
+        const QJsonObject info = blockInfo(m_host, m_sessionId, blockId);
+        if (!info.isEmpty() && !drawable(m_host, info)) {
+            // Rex can add kinds of pane that aren't terminals; hold the
+            // pane's place and say so, rather than stream what isn't there.
+            const QRectF slot = snapped(place.px);
+            slotList.append(QVariantMap{{"block_id", blockId}, {"x", slot.x()}, {"y", slot.y()}, {"width", slot.width()},
+                                        {"height", slot.height()}, {"z", place.z}, {"floating", place.z > 0},
+                                        {"title", info.value("label").toString()}, {"name", info.value("label").toString()},
+                                        {"host", hostLabel}, {"focused", blockId == focusedBlock},
+                                        {"placeholder", tr("orex can't show this kind of pane (%1)")
+                                                            .arg(info.value("flavor").toString())}});
+            continue;
+        }
         Pane &pane = m_panes[blockId];
         if (!pane.stream) {
             pane.terminal = new TerminalItem(m_area);
@@ -1418,7 +1483,20 @@ void Workspace::layoutPanes() {
                 if (BlockStream *stream = m_panes.value(blockId).stream)
                     stream->click(column, row, mods);
             });
-            connect(pane.terminal, &TerminalItem::filesDropped, pane.stream, &BlockStream::upload);
+            connect(pane.terminal, &TerminalItem::filesDropped, this, [this, blockId](const QStringList &paths, QPoint cell) {
+                dropFiles(blockId, paths, cell);
+            });
+            connect(pane.stream, &BlockStream::uploadsChanged, this, [this, blockId, stream = pane.stream] {
+                updatePaneSlot(blockId, "uploads", stream->uploads());
+            });
+            // A file browser's files and folders can be dragged to other panes.
+            pane.terminal->setDragSource(info.value("drag").toBool());
+            connect(pane.terminal, &TerminalItem::dragRequested, this, [this, blockId](QPoint cell) {
+                offerDrag(blockId, cell);
+            });
+            connect(pane.terminal, &TerminalItem::itemsDropped, this, [this, blockId](const QByteArray &items, QPoint cell) {
+                dropItems(blockId, items, cell);
+            });
             // A file an agent mentioned: fetched from the pane's machine (so a
             // path on m5 works too), then opened with the desktop's own app.
             connect(pane.terminal, &TerminalItem::pathClicked, this, [this, blockId](const QString &path) {
@@ -1480,6 +1558,7 @@ void Workspace::layoutPanes() {
                                  {"title", title}, {"icon", agentIcon(m_agents.value(blockId))},
                                  {"name", headerName(blockId, title)}, {"detail", headerDetail(blockId)},
                                  {"progress", m_progress.value(blockId)}, {"rang", m_bells.contains(blockId)},
+                                 {"host", hostLabel}, {"uploads", pane.stream->uploads()},
                                  {"focused", blockId == focusedBlock}});
         const QRectF inner = slot.adjusted(inset, top, -inset, -inset);
         pane.terminal->setPosition(inner.topLeft());
@@ -1763,7 +1842,7 @@ void Workspace::clipboardWritten(Host *host, const QString &sessionId, const QSt
     auto readFrom = std::make_shared<std::function<void(qint64)>>();
     const qint64 id = copy.value("id").toInteger();
     *readFrom = [this, sessionId, blockId, id, text, readFrom, put](qint64 offset) {
-        m_rex->call("com.superlogical.terminal.clipboard_read",
+        m_rex->callBlock("clipboard_read",
                     {{"session_id", sessionId}, {"block_id", blockId},
                      {"args", QJsonObject{{"id", id}, {"offset", offset}, {"max_bytes", 1 << 20}}}},
                     [text, readFrom, put, offset](const QJsonObject &part, const QJsonObject &error) {
@@ -1829,6 +1908,7 @@ QVariantList Workspace::actions() const {
         {"pane.split.down", QT_TR_NOOP("Split Pane Down"), "Ctrl+Shift+E"},
         {"pane.split.left", QT_TR_NOOP("Split Pane Left"), ""},
         {"pane.split.up", QT_TR_NOOP("Split Pane Up"), ""},
+        {"pane.file_browser", QT_TR_NOOP("Open File Browser"), ""},
         {"pane.close", QT_TR_NOOP("Close Pane"), "Ctrl+Shift+W"},
         {"pane.close_others", QT_TR_NOOP("Close Other Panes"), ""},
         {"pane.zoom", QT_TR_NOOP("Zoom Pane"), "Ctrl+Shift+Return"},
@@ -1858,6 +1938,7 @@ QVariantList Workspace::actions() const {
         {"sidebar.filter", QT_TR_NOOP("Filter Tabs…"), "Ctrl+Alt+F"},
         {"focus.follows_mouse", QT_TR_NOOP("Focus Follows Mouse: Turn On or Off"), ""},
         {"session.mute", QT_TR_NOOP("Mute or Unmute Session Notifications"), ""},
+        {"forward.close", QT_TR_NOOP("Close Port Forward"), ""},
         {"host.add", QT_TR_NOOP("Add Remote Host…"), ""},
         {"pair", QT_TR_NOOP("Pair iPhone or iPad…"), ""},
         {"settings", QT_TR_NOOP("Settings…"), "Ctrl+,"},
@@ -2015,26 +2096,35 @@ void Workspace::undoClose() {
     });
 }
 
-void Workspace::withNewShell(std::function<void(const QJsonObject &)> then) {
-    auto shellIn = [](const QString &cwd) {
-        QJsonObject block{{"flavor", "com.superlogical.terminal.shell"}};
-        if (!cwd.isEmpty())
-            block.insert("options", QJsonObject{{"cwd", cwd}});
+void Workspace::withNewShell(std::function<void(const QJsonObject &)> then, const QString &flavor) {
+    const QString session = m_sessionId, block = focusedBlock();
+    // A new pane runs where the pane in front runs, unless a menu picked a
+    // host ("" for the session's own server). Only there is its folder any use.
+    const QString from = m_host ? blockInfo(m_host, session, block).value("host").toString() : QString();
+    const QString host = m_newShellHost.value_or(from);
+    // ponytail: "host" in a layout node isn't in Rex's docs, but its CLI's
+    // --host works this way; session.new_block + move_block if it goes.
+    auto shellIn = [host, from, flavor](const QString &cwd) {
+        QJsonObject block{{"flavor", flavor}};
+        if (!host.isEmpty())
+            block.insert("host", host);
+        // A file browser calls its starting folder working_dir.
+        if (!cwd.isEmpty() && host == from)
+            block.insert("options", QJsonObject{{flavor.endsWith(".browser") ? "working_dir" : "cwd", cwd}});
         return QJsonObject{{"block", block}};
     };
-    const QString session = m_sessionId, block = focusedBlock();
-    if (session.isEmpty() || block.isEmpty())
+    if (session.isEmpty() || block.isEmpty() || host != from)
         return then(shellIn({}));
     const QJsonObject target{{"session_id", session}, {"block_id", block}, {"args", QJsonObject{}}};
     // The shell's own report (OSC 7) is best, but only shells set up for it
     // send one, so fall back to the directory of the program in front.
-    m_rex->call("com.superlogical.terminal.pwd", target, [this, target, then, shellIn](const QJsonObject &result, const QJsonObject &) {
+    m_rex->callBlock("pwd", target, [this, target, then, shellIn](const QJsonObject &result, const QJsonObject &) {
         QString pwd = result.value("pwd").toString();
         if (pwd.startsWith("file://"))
             pwd = QUrl(pwd).toLocalFile();
         if (!pwd.isEmpty())
             return then(shellIn(pwd));
-        m_rex->call("com.superlogical.terminal.process", target, [then, shellIn](const QJsonObject &process, const QJsonObject &) {
+        m_rex->callBlock("process", target, [then, shellIn](const QJsonObject &process, const QJsonObject &) {
             QString cwd = process.value("foreground").toObject().value("cwd").toString();
             if (cwd.isEmpty())
                 cwd = process.value("child").toObject().value("cwd").toString();
@@ -2154,6 +2244,14 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
                                        {"side", side == "left" || side == "up" ? "before" : "after"},
                                        {"layout", layout}, {"focus", true}});
         });
+    } else if (id == "pane.file_browser") {
+        if (!hasFileBrowser())
+            return flashStatus(tr("This Rex server is too old for a file browser"));
+        // Beside the pane, in its folder on its machine, as a split would be.
+        withNewShell([=](const QJsonObject &layout) {
+            call("session.new_split", {{"session_id", session}, {"anchor_id", block}, {"direction", "horizontal"},
+                                       {"side", "after"}, {"layout", layout}, {"focus", true}});
+        }, "com.superlogical.fs.browser");
     } else if (id == "pane.close") {
         m_undoHost = m_host;
         call("block.close", {{"session_id", session}, {"block_id", block}, {"undoable_for_secs", m_undoSecs}});
@@ -2351,6 +2449,30 @@ void Workspace::performOnPane(const QString &blockId, const QString &id) {
     m_actionTarget = blockId;
     perform(id);
     m_actionTarget.clear();
+}
+
+QVariantList Workspace::paneHosts(const QString &blockId) const {
+    // Older servers don't say where a block runs, so they get none of this.
+    if (!m_host || m_host->rex->revision() < 52 || m_host->peers.isEmpty())
+        return {};
+    const QString runsOn = blockInfo(m_host, m_sessionId, blockId).value("host").toString();
+    QVariantList list;
+    if (!runsOn.isEmpty())
+        list.append(QVariantMap{{"id", ""}, {"label", m_host->label}});
+    QList<QJsonObject> peers = m_host->peers.values();
+    std::sort(peers.begin(), peers.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        return a.value("label").toString().localeAwareCompare(b.value("label").toString()) < 0;
+    });
+    for (const QJsonObject &peer : std::as_const(peers))
+        if (peer.value("id").toString() != runsOn)
+            list.append(QVariantMap{{"id", peer.value("id").toString()}, {"label", peer.value("label").toString()}});
+    return list;
+}
+
+void Workspace::openOnHost(const QString &blockId, const QString &id, const QString &host) {
+    m_newShellHost = host;
+    performOnPane(blockId, id);
+    m_newShellHost.reset();
 }
 
 void Workspace::moveLayer(const QString &layerId, qreal x, qreal y) {
@@ -2618,22 +2740,119 @@ void Workspace::setUndoSeconds(int seconds) {
     emit settingsChanged();
 }
 
+void Workspace::dropFiles(const QString &blockId, const QStringList &paths, QPoint cell) {
+    BlockStream *stream = m_panes.value(blockId).stream;
+    if (!stream || !m_host)
+        return;
+    const QJsonObject info = blockInfo(m_host, m_sessionId, blockId);
+    if (!info.contains("drop")) {
+        // A server from before drops takes files the old way; a newer one
+        // leaves drop out of a block that takes nothing.
+        if (m_host->rex->revision() < 52)
+            return stream->upload(paths);
+        return flashStatus(tr("This pane doesn't take files"));
+    }
+    const QJsonArray takes = info.value("drop").toArray();
+    QStringList accepted;
+    for (const QString &path : paths) {
+        const bool folder = QFileInfo(path).isDir();
+        if (takes.contains(folder ? "directory" : "file"))
+            accepted << path;
+        else
+            flashStatus(folder ? tr("This pane doesn't take folders, such as %1").arg(QFileInfo(path).fileName())
+                               : tr("This pane doesn't take files, such as %1").arg(QFileInfo(path).fileName()));
+    }
+    if (!accepted.isEmpty())
+        stream->drop(accepted, cell, runsHere(m_host, m_sessionId, blockId));
+}
+
+// What another pane makes of a machine: two blocks are on one machine when
+// these match. A block with no host_id runs on its session's server.
+static QString machineOf(const QJsonObject &info, const QString &serverKey) {
+    const QString id = info.value("host_id").toString();
+    return id.isEmpty() ? "server:" + serverKey : id;
+}
+
+void Workspace::offerDrag(const QString &blockId, QPoint cell) {
+    if (!m_host)
+        return;
+    Host *host = m_host;
+    const QString session = m_sessionId;
+    host->rex->callBlock("drag", {{"session_id", session}, {"block_id", blockId},
+                                  {"args", QJsonObject{{"at", QJsonObject{{"x", cell.x()}, {"y", cell.y()}}}}}},
+                         [this, host, session, blockId](const QJsonObject &result, const QJsonObject &) {
+        const QJsonArray items = result.value("items").toArray();
+        TerminalItem *terminal = m_panes.value(blockId).terminal;
+        if (items.isEmpty() || !terminal || host != m_host || session != m_sessionId)
+            return;
+        // Other apps get the files themselves, when they're on this machine.
+        QList<QUrl> urls;
+        if (runsHere(host, session, blockId))
+            for (const QJsonValue &item : items)
+                if (!item.toObject().value("path").toString().isEmpty())
+                    urls << QUrl::fromLocalFile(item.toObject().value("path").toString());
+        const QJsonObject offer{{"session_id", session}, {"block_id", blockId},
+                                {"machine", machineOf(blockInfo(host, session, blockId), host->key)}, {"items", items}};
+        terminal->offerDrag(QJsonDocument(offer).toJson(QJsonDocument::Compact), urls);
+    });
+}
+
+void Workspace::dropItems(const QString &blockId, const QByteArray &json, QPoint cell) {
+    const QJsonObject offer = QJsonDocument::fromJson(json).object();
+    BlockStream *stream = m_panes.value(blockId).stream;
+    const QString from = offer.value("block_id").toString();
+    if (!stream || !m_host || from == blockId)
+        return;
+    // ponytail: only between panes of the session on screen, which is all a
+    // drag inside one orex window can reach.
+    if (offer.value("session_id").toString() != m_sessionId)
+        return flashStatus(tr("Drag items between panes of one session"));
+    const QJsonObject info = blockInfo(m_host, m_sessionId, blockId);
+    const QJsonArray takes = info.value("drop").toArray();
+    QJsonArray items;
+    for (const QJsonValue &item : offer.value("items").toArray())
+        if (takes.contains(item.toObject().value("kind")))
+            items.append(item);
+    if (items.isEmpty())
+        return flashStatus(tr("This pane doesn't take these"));
+    stream->dropItems(from, items, cell, offer.value("machine").toString() == machineOf(info, m_host->key));
+}
+
+void Workspace::cancelUpload(const QString &blockId, int id) {
+    if (BlockStream *stream = m_panes.value(blockId).stream)
+        stream->cancelUpload(id);
+}
+
+bool Workspace::runsHere(const Host *host, const QString &sessionId, const QString &blockId) const {
+    const QString hostId = blockInfo(host, sessionId, blockId).value("host_id").toString();
+    if (!hostId.isEmpty() && !m_localHostId.isEmpty())
+        return hostId == m_localHostId;
+    return host->key == "local" && blockHost(host, sessionId, blockId).isEmpty();
+}
+
 // A web server that a program on another machine runs on its localhost
 // isn't reachable from here, so its link opens through a forward to it,
 // kept until orex quits.
-void Workspace::openLink(Host *host, const QString &sessionId, const QUrl &url) {
+void Workspace::openLink(Host *host, const QString &sessionId, const QString &blockId, const QUrl &url) {
     static const QStringList loopback{"localhost", "127.0.0.1", "::1", "0.0.0.0"};
-    if (host->key == "local" || !url.scheme().startsWith("http") || !loopback.contains(url.host())) {
+    if (runsHere(host, sessionId, blockId) || !url.scheme().startsWith("http") || !loopback.contains(url.host())) {
         QDesktopServices::openUrl(url);
         return;
     }
+    // A block run with --host has that machine's localhost, so the forward
+    // goes through its server rather than the session's.
+    const QJsonObject runsOn = blockHost(host, sessionId, blockId);
+    const QString endpoint = runsOn.isEmpty() ? host->endpoint : runsOn.value("endpoints").toArray().first().toString();
+    const QString label = runsOn.isEmpty() ? host->label : runsOn.value("label").toString();
+    if (endpoint.isEmpty())
+        return flashStatus(tr("Couldn't forward %1: %2 isn't in the host list any more").arg(url.authority(), label));
     auto through = [url](const QUrl &forward) {
         QUrl local = url;
         local.setHost(forward.host());
         local.setPort(forward.port());
         return local;
     };
-    const QString key = host->key + ' ' + QString::number(url.port(url.scheme() == "https" ? 443 : 80));
+    const QString key = endpoint + ' ' + QString::number(url.port(url.scheme() == "https" ? 443 : 80));
     if (m_forwards.contains(key)) {
         // ponytail: a click while the forward is still starting is dropped.
         if (m_forwards.value(key).isValid())
@@ -2643,28 +2862,52 @@ void Workspace::openLink(Host *host, const QString &sessionId, const QUrl &url) 
     m_forwards.insert(key, QUrl());
     auto *process = new QProcess(this);
     process->setObjectName("forward");
+    process->setProperty("key", key);
+    process->setProperty("title", tr("%1 on %2").arg(url.authority(), label));
     connect(process, &QProcess::readyReadStandardOutput, this, [=, this] {
         const QUrl forward(QString::fromUtf8(process->readAllStandardOutput()).section('\n', 0, 0).trimmed());
         if (forward.port() < 0 || m_forwards.value(key).isValid())
             return;
         m_forwards.insert(key, forward);
+        emit forwardsChanged();
         QDesktopServices::openUrl(through(forward));
     });
     auto ended = [=, this] {
         if (!m_forwards.value(key).isValid()) {
             const QString why = QString::fromUtf8(process->readAllStandardError()).trimmed().section('\n', 0, 0);
-            flashStatus(tr("Couldn't forward %1 from %2: %3").arg(url.authority(), host->label,
+            flashStatus(tr("Couldn't forward %1 from %2: %3").arg(url.authority(), label,
                                                                     why.isEmpty() ? process->errorString() : why));
         }
-        m_forwards.remove(key);
+        if (m_forwards.take(key).isValid())
+            emit forwardsChanged();
         process->deleteLater();
     };
     connect(process, &QProcess::finished, this, ended);
     connect(process, &QProcess::errorOccurred, this, [=](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) ended(); });
-    QStringList args{"-S", host->endpoint, "forward", "open", "--url-only"};
-    if (!sessionId.isEmpty())
+    QStringList args{"-S", endpoint, "forward", "open", "--url-only"};
+    // The forward's block stays in the session, on the server that has it.
+    if (!sessionId.isEmpty() && runsOn.isEmpty())
         args << "-s" << sessionId;
     process->start("rex", args << url.toString());
+}
+
+QVariantList Workspace::forwards() const {
+    QVariantList list;
+    for (QProcess *process : findChildren<QProcess *>("forward", Qt::FindDirectChildrenOnly)) {
+        const QUrl at = m_forwards.value(process->property("key").toString());
+        if (at.isValid())
+            list.append(QVariantMap{{"id", process->property("key")}, {"title", process->property("title")},
+                                    {"shortcut", at.authority()}});
+    }
+    return list;
+}
+
+void Workspace::closeForward(const QString &id) {
+    // Asked to stop, rex closes the forward and exits, and the process's
+    // end takes it out of forwards().
+    for (QProcess *process : findChildren<QProcess *>("forward", Qt::FindDirectChildrenOnly))
+        if (process->property("key").toString() == id)
+            process->terminate();
 }
 
 void Workspace::performRequested(Host *host, const QJsonObject &request) {
@@ -2685,9 +2928,10 @@ void Workspace::performRequested(Host *host, const QJsonObject &request) {
     if (action != "client.url.open")
         return reply("not_supported", tr("orex has no action %1").arg(action));
     const QUrl url(request.value("args").toObject().value("url").toString());
+    const QString sessionId = request.value("session_id").toString();
+    const QString blockId = request.value("block_id").toString();
     if (QStringList{"http", "https", "mailto"}.contains(url.scheme())) {
-        const QString session = request.value("session_id").toString();
-        openLink(host, session.isEmpty() && host == m_host ? m_sessionId : session, url);
+        openLink(host, sessionId.isEmpty() && host == m_host ? m_sessionId : sessionId, blockId, url);
         return reply();
     }
     if (!url.isLocalFile())
@@ -2698,7 +2942,9 @@ void Workspace::performRequested(Host *host, const QJsonObject &request) {
         return info.suffix().compare("desktop", Qt::CaseInsensitive) == 0 || (info.isFile() && info.isExecutable());
     };
     const QString name = url.fileName();
-    if (host->key == "local") {
+    // A request with no block, such as `rex open` outside any terminal, is
+    // the server's own machine's.
+    if (blockId.isEmpty() ? host->key == "local" : runsHere(host, sessionId, blockId)) {
         if (runnable(url.toLocalFile()))
             return reply("refused", tr("%1 could run a program, so orex won't open it").arg(name));
         QDesktopServices::openUrl(url);
@@ -2707,7 +2953,7 @@ void Workspace::performRequested(Host *host, const QJsonObject &request) {
     // Another machine's file comes over first, through the terminal that asked.
     reply();
     flashStatus(tr("Opening %1…").arg(name));
-    BlockStream::download(host->rex, this, request.value("session_id").toString(), request.value("block_id").toString(),
+    BlockStream::download(host->rex, this, sessionId, blockId,
                           url.toLocalFile(), [this, name, runnable](const QString &file, const QString &error) {
         if (!error.isEmpty())
             return flashStatus(tr("Couldn't open %1: %2").arg(name, error));

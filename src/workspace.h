@@ -15,6 +15,8 @@
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
+#include <QPoint>
+#include <optional>
 #include <QPointF>
 #include <QRectF>
 #include <QVariantList>
@@ -34,6 +36,9 @@ class Workspace : public QObject {
     // Every pane on every host running an agent or reporting a status, the
     // ones that need you first. It changes when the session list does.
     Q_PROPERTY(QVariantList activity READ activity NOTIFY sessionsChanged)
+    // The forwards orex opened for links to another machine's localhost:
+    // id, title (what it reaches) and shortcut (where it listens here).
+    Q_PROPERTY(QVariantList forwards READ forwards NOTIFY forwardsChanged)
     // Every session on every host, whatever the list filters or shows, for
     // the session switchers.
     Q_PROPERTY(QVariantList sessionChoices READ sessionChoices NOTIFY sessionsChanged)
@@ -102,6 +107,9 @@ public:
 
     QVariantList sessions() const { return m_sessions; }
     QVariantList activity() const;
+    QVariantList forwards() const;
+    // Closes one of forwards(), by its id.
+    Q_INVOKABLE void closeForward(const QString &id);
     QVariantList sessionChoices() const;
     QString currentSession() const { return m_sessionId; }
     QString currentHost() const { return m_host ? m_host->key : QString(); }
@@ -225,9 +233,21 @@ public:
     // The answer comes back as hostAddFinished.
     Q_INVOKABLE void addRemoteHost(const QString &label, const QString &address);
     Q_INVOKABLE void resizeSplit(const QString &beforeBlock, const QString &afterBlock, bool sideBySide, qreal ratio);
+    // Where else a pane's menu can open a new pane: the session's server
+    // and the hosts it knows, but not where that pane runs. Each has an id
+    // ("" for the session's server itself) and a label.
+    Q_INVOKABLE QVariantList paneHosts(const QString &blockId) const;
+    // Runs a split or tab.new action for a pane, with the new pane on a host
+    // from paneHosts().
+    Q_INVOKABLE void openOnHost(const QString &blockId, const QString &id, const QString &host);
+    // Whether the session's server has a file browser for pane.file_browser.
+    Q_INVOKABLE bool hasFileBrowser() const { return m_host && m_host->rex->revision() >= 52; }
+    // Stops one of a pane's uploads, by the id its slot's uploads give.
+    Q_INVOKABLE void cancelUpload(const QString &blockId, int id);
     Q_INVOKABLE void setLayerMinimized(const QString &layerId, bool minimized);
 
 signals:
+    void forwardsChanged();
     void sessionsChanged();
     void currentSessionChanged();
     void viewChanged();
@@ -265,6 +285,9 @@ private:
         bool paused = false;  // disconnected on purpose: no reconnecting
         // Every session's view, for the panes the sidebar lists under it.
         QHash<QString, QJsonObject> views;
+        // This server's own host list (hosts.list), by ID: what a block's
+        // "host" names when the block runs on another machine.
+        QHash<QString, QJsonObject> peers;
     };
 
     struct Pane {
@@ -282,7 +305,9 @@ private:
     void forgetHost(Host *host);
     // Another client, such as `rex open`, asks orex to do one of its actions.
     void performRequested(Host *host, const QJsonObject &request);
-    void openLink(Host *host, const QString &sessionId, const QUrl &url);
+    // Opens a link a block's program gave. A link to localhost on another
+    // machine opens through a forward to the machine the block runs on.
+    void openLink(Host *host, const QString &sessionId, const QString &blockId, const QUrl &url);
     // Back to the pane focused before this one, in any tab or session of the
     // host on screen, or forward again.
     void navigate(bool back);
@@ -296,6 +321,27 @@ private:
     bool m_keepEmpty = false;
     int m_undoSecs = 60;
     void refreshHosts();
+    void fetchPeers(Host *host);
+    // A block's entry in its session's view, from the session on screen or
+    // the views the sidebar keeps; empty if orex hasn't seen it.
+    QJsonObject blockInfo(const Host *host, const QString &sessionId, const QString &blockId) const;
+    // The host-list record of the machine a block runs on, when that isn't
+    // its session's server (`rex split --host`); empty otherwise.
+    QJsonObject blockHost(const Host *host, const QString &sessionId, const QString &blockId) const;
+    // Whether orex can draw the block: its ui lists a terminal, or the
+    // server is too old to say.
+    bool drawable(const Host *host, const QJsonObject &block) const;
+    // Whether a block runs on this machine, so it shares its files and its
+    // localhost: its host_id is the local server's.
+    bool runsHere(const Host *host, const QString &sessionId, const QString &blockId) const;
+    // Files and folders dropped (or an image pasted) on a pane of the
+    // session on screen: handed to its block, as much as it takes.
+    void dropFiles(const QString &blockId, const QStringList &paths, QPoint cell);
+    // Asks a drag source what's under a press, for its pane to drag out.
+    void offerDrag(const QString &blockId, QPoint cell);
+    // Items dragged out of one pane, dropped on another.
+    void dropItems(const QString &blockId, const QByteArray &offer, QPoint cell);
+    QString m_localHostId;
     void setSessions(Host *host, const QJsonArray &sessions);
     void rebuildSessions();
     void pickSession(Host *host);
@@ -357,7 +403,8 @@ private:
     QString neighbor(const QString &blockId, const QString &direction) const;
     // Calls `then` with a new shell block's layout node, started in the
     // focused pane's directory, the way a new tab or split opens in Rex.app.
-    void withNewShell(std::function<void(const QJsonObject &layout)> then);
+    void withNewShell(std::function<void(const QJsonObject &layout)> then,
+                      const QString &flavor = "com.superlogical.terminal.shell");
     // Moves a floating layer's panes into a new tab's layout, in place of
     // `window`, then calls `then`. For tabs whose layout is empty.
     void rebuildAsLayout(const QJsonObject &window, const QJsonObject &layer, std::function<void()> then);
@@ -417,6 +464,7 @@ private:
     QString m_pendingTab;
     // The pane an action from a context menu acts on, while it runs.
     QString m_actionTarget;
+    std::optional<QString> m_newShellHost;  // set by openOnHost for its one action
     // Sessions and panes whose notifications are off, by session or block ID.
     // irex-push keeps the shared list, so irex and orex mute the same things;
     // this is its copy, and the whole list when irex-push isn't running.

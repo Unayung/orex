@@ -5,6 +5,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QMimeDatabase>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QUuid>
 #include <memory>
@@ -37,6 +39,9 @@ BlockStream::BlockStream(RexClient *rex, const QString &sessionId, const QString
     m_resizeTimer.setSingleShot(true);
     m_resizeTimer.setInterval(120);
     connect(&m_resizeTimer, &QTimer::timeout, this, &BlockStream::sendSize);
+    m_uploadTick.setSingleShot(true);
+    m_uploadTick.setInterval(150);
+    connect(&m_uploadTick, &QTimer::timeout, this, &BlockStream::uploadsChanged);
 }
 
 QString BlockStream::ownershipMode() {
@@ -90,7 +95,7 @@ void BlockStream::setTheme(const QJsonObject &theme) {
     m_theme = theme;
     if (theme.isEmpty())
         return;
-    m_rex->call("com.superlogical.terminal.set_theme",
+    m_rex->callBlock("set_theme",
                 {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", theme}});
 }
 
@@ -230,7 +235,7 @@ void BlockStream::flushInput() {
         return;
     m_writing = true;
     const QString data = QString::fromUtf8(std::exchange(m_unsentInput, {}));
-    m_rex->call("com.superlogical.terminal.write",
+    m_rex->callBlock("write",
                 {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", QJsonObject{{"data", data}}}},
                 [this](const QJsonObject &, const QJsonObject &) {
                     m_writing = false;
@@ -251,7 +256,7 @@ void BlockStream::requestSize(int cols, int rows) {
 void BlockStream::sendSize() {
     if (m_pendingSize.isEmpty())
         return;
-    m_rex->call("com.superlogical.terminal.resize",
+    m_rex->callBlock("resize",
                 {{"session_id", m_sessionId},
                  {"block_id", m_blockId},
                  {"args", QJsonObject{{"columns", m_pendingSize.width()}, {"rows", m_pendingSize.height()}}}});
@@ -267,6 +272,45 @@ void BlockStream::click(int column, int row, const QString &mods) {
                                                                                   {"mods", mods},
                                                                                   {"x", column},
                                                                                   {"y", row}}}}}});
+}
+
+namespace {
+// Bytes from one data stream on their way to another, as a device that
+// sendBytes reads like a file: written as they come, at its end once end()
+// says no more are coming.
+class Pipe : public QIODevice {
+public:
+    Pipe() { open(QIODevice::ReadWrite | QIODevice::Unbuffered); }
+    bool isSequential() const override { return true; }
+    qint64 bytesAvailable() const override { return m_buffer.size(); }
+    bool atEnd() const override { return m_ended && m_buffer.isEmpty(); }
+    void end() {
+        m_ended = true;
+        emit readyRead();
+    }
+
+protected:
+    qint64 readData(char *data, qint64 max) override {
+        const qint64 n = qMin(max, qint64(m_buffer.size()));
+        memcpy(data, m_buffer.constData(), n);
+        m_buffer.remove(0, n);
+        return n;
+    }
+    qint64 writeData(const char *data, qint64 size) override {
+        m_buffer.append(data, size);
+        emit readyRead();
+        return size;
+    }
+
+private:
+    QByteArray m_buffer;
+    bool m_ended = false;
+};
+}  // namespace
+
+static QByteArray ticketOf(const QJsonObject &result) {
+    return QByteArray::fromBase64(result.value("ticket").toString().toLatin1(),
+                                  QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
 }
 
 void BlockStream::upload(const QStringList &paths) {
@@ -285,45 +329,292 @@ void BlockStream::upload(const QStringList &paths) {
         const QString ref = "upload:" + QUuid::createUuid().toString(QUuid::WithoutBraces);
         const QJsonObject args{{"ref", ref}, {"name", info.fileName()}, {"size", info.size()},
                                {"batch", batch}, {"index", i}, {"count", files.size()}};
-        m_rex->call("com.superlogical.terminal.upload_begin",
+        m_rex->callBlock("upload_begin",
                     {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", args}},
                     [this, info](const QJsonObject &result, const QJsonObject &error) {
             if (!error.isEmpty())
                 return emit uploadFailed(error.value("message").toString());
-            const QByteArray ticket = QByteArray::fromBase64(
-                result.value("ticket").toString().toLatin1(),
-                QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
-            // The handshake is the terminal stream's; after the WELCOME the
-            // client sends the file, and an empty message says it's all there.
-            auto *ws = new WsClient(this);
-            connect(ws, &WsClient::opened, ws, [ws, ticket] { ws->sendBinary(QByteArray(1, '\x01') + ticket); });
-            auto answered = std::make_shared<bool>(false);
-            connect(ws, &WsClient::binaryMessage, ws, [this, ws, info, answered](const QByteArray &bytes) {
-                if (std::exchange(*answered, true))
-                    return;
-                if (bytes.isEmpty() || uchar(bytes[0]) != 0x81) {
-                    emit uploadFailed(tr("%1 couldn't be uploaded").arg(info.fileName()));
-                    return ws->close();
-                }
-                QFile file(info.filePath());
-                if (!file.open(QIODevice::ReadOnly)) {
-                    emit uploadFailed(tr("Can't read %1").arg(info.fileName()));
-                    return ws->close();
-                }
-                // ponytail: the whole file is queued on the socket at once;
-                // stream it with bytesWritten if multi-GB drops matter.
-                while (!file.atEnd())
-                    ws->sendBinary(file.read(64 * 1024));
-                ws->sendBinary({});
-            });
-            connect(ws, &WsClient::closed, ws, [this, ws, info](int status, const QString &) {
-                if (status != 1000)
-                    emit uploadFailed(tr("%1 didn't finish uploading").arg(info.fileName()));
-                ws->deleteLater();
-            });
-            m_rex->openData(*ws, "/api/data", "rex.data.bytes.v1");
+            sendFile(info.fileName(), info.filePath(), ticketOf(result));
         });
     }
+}
+
+void BlockStream::drop(const QStringList &paths, QPoint cell, bool here) {
+    QJsonArray items;
+    QList<QFileInfo> infos;
+    const QMimeDatabase mimes;
+    for (const QString &path : paths) {
+        const QFileInfo info(path);
+        if (!info.exists())
+            continue;
+        QJsonObject item{{"kind", info.isDir() ? "directory" : "file"}, {"name", info.fileName()}};
+        if (!info.isDir()) {
+            item.insert("size", info.size());
+            const QMimeType mime = mimes.mimeTypeForFile(info, QMimeDatabase::MatchExtension);
+            if (!mime.isDefault())
+                item.insert("mime", mime.name());
+        }
+        // A path is only any use to a block on this machine.
+        if (here)
+            item.insert("path", info.absoluteFilePath());
+        items.append(item);
+        infos.append(info);
+    }
+    if (items.isEmpty())
+        return;
+    QJsonObject args{{"items", items}};
+    if (cell.x() >= 0)
+        args.insert("at", QJsonObject{{"x", cell.x()}, {"y", cell.y()}});
+    m_rex->callBlock("drop", {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", args}},
+                     [this, infos](const QJsonObject &result, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return emit uploadFailed(error.value("message").toString());
+        for (const QJsonValue &value : result.value("send").toArray()) {
+            const int i = value.toObject().value("item").toInt(-1);
+            if (i >= 0 && i < infos.size())
+                sendItem(infos.at(i), value.toObject().value("ref").toString());
+        }
+    });
+}
+
+void BlockStream::dropItems(const QString &fromBlock, const QJsonArray &items, QPoint cell, bool sameMachine) {
+    // The target gets the items as the source described them, but never
+    // their refs, and their paths only if it can open them.
+    QJsonArray offered;
+    for (const QJsonValue &value : items) {
+        QJsonObject item = value.toObject();
+        item.remove("ref");
+        if (!sameMachine)
+            item.remove("path");
+        offered.append(item);
+    }
+    QJsonObject args{{"items", offered}};
+    if (cell.x() >= 0)
+        args.insert("at", QJsonObject{{"x", cell.x()}, {"y", cell.y()}});
+    m_rex->callBlock("drop", {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", args}},
+                     [this, fromBlock, items](const QJsonObject &result, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return emit uploadFailed(error.value("message").toString());
+        for (const QJsonValue &value : result.value("send").toArray()) {
+            const QJsonObject item = items.at(value.toObject().value("item").toInt(-1)).toObject();
+            if (!item.value("ref").toString().isEmpty())
+                relay(item.value("name").toString(), item.value("size").toInteger(), fromBlock,
+                      item.value("ref").toString(), value.toObject().value("ref").toString());
+        }
+    });
+}
+
+void BlockStream::sendItem(const QFileInfo &info, const QString &ref) {
+    m_queue.append([this, info, ref](std::function<void()> next) {
+        m_rex->call("data.connect", {{"session_id", m_sessionId}, {"block_id", m_blockId},
+                                     {"data_ref_id", ref}, {"subprotocol", "rex.data.bytes.v1"}},
+                    [this, info, next](const QJsonObject &result, const QJsonObject &error) {
+            const QString name = info.fileName();
+            if (!error.isEmpty()) {
+                emit uploadFailed(tr("%1 couldn't be sent: %2").arg(name, error.value("message").toString()));
+                return next();
+            }
+            // The content is a tar with the item as its one top-level entry,
+            // file or folder alike; the block names the copy after the item.
+            // ponytail: QProcess buffers tar's output without a limit, so a
+            // folder much bigger than RAM on a slow link would pile up; pause
+            // reading (or use a pipe we own) if that matters.
+            auto *tar = new QProcess;
+            tar->setReadChannel(QProcess::StandardOutput);
+            const int id = sendBytes(name, info.isDir() ? 0 : info.size(), tar, ticketOf(result), [tar, next] {
+                QObject::disconnect(tar, nullptr, nullptr, nullptr);
+                if (tar->state() != QProcess::NotRunning) {
+                    tar->kill();
+                    tar->waitForFinished(500);
+                }
+                next();
+            });
+            auto failed = [this, tar, id, name](const QString &why) {
+                emit uploadFailed(tr("Couldn't read %1: %2").arg(name, why));
+                cancelUpload(id);
+            };
+            connect(tar, &QProcess::finished, this, [tar, failed](int code, QProcess::ExitStatus status) {
+                if (status != QProcess::NormalExit || code != 0)
+                    failed(QString::fromUtf8(tar->readAllStandardError()).trimmed().section('\n', 0, 0));
+            });
+            connect(tar, &QProcess::errorOccurred, this, [tar, failed](QProcess::ProcessError e) {
+                if (e == QProcess::FailedToStart)
+                    failed(tar->errorString());
+            });
+            tar->start("tar", {"-cf", "-", "-C", info.absolutePath(), info.fileName()});
+        });
+    });
+    sendQueued();
+}
+
+void BlockStream::relay(const QString &name, qint64 size, const QString &fromBlock, const QString &fromRef,
+                        const QString &toRef) {
+    m_queue.append([=, this](std::function<void()> next) {
+        auto failed = [this, name, next](const QJsonObject &error) {
+            emit uploadFailed(tr("%1 couldn't be copied: %2").arg(name, error.value("message").toString()));
+            next();
+        };
+        auto refOn = [this](const QString &block, const QString &ref) {
+            return QJsonObject{{"session_id", m_sessionId}, {"block_id", block}, {"data_ref_id", ref},
+                               {"subprotocol", "rex.data.bytes.v1"}};
+        };
+        m_rex->call("data.connect", refOn(fromBlock, fromRef), [=, this](const QJsonObject &source, const QJsonObject &error) {
+            if (!error.isEmpty())
+                return failed(error);
+            m_rex->call("data.connect", refOn(m_blockId, toRef), [=, this](const QJsonObject &target, const QJsonObject &error) {
+                if (!error.isEmpty())
+                    return failed(error);
+                // The source block writes the item, already a tar, and it goes
+                // on to the target as it comes; the blocks never talk.
+                auto *pipe = new Pipe;
+                auto *in = new WsClient(pipe);
+                const int id = sendBytes(name, size, pipe, ticketOf(target), [in, next] {
+                    in->close();
+                    next();
+                });
+                auto welcomed = std::make_shared<bool>(false);
+                connect(in, &WsClient::opened, in, [in, ticket = ticketOf(source)] {
+                    in->sendBinary(QByteArray(1, '\x01') + ticket);
+                });
+                connect(in, &WsClient::binaryMessage, in, [=, this](const QByteArray &bytes) {
+                    if (*welcomed) {
+                        pipe->write(bytes);
+                        return;
+                    }
+                    *welcomed = true;
+                    if (bytes.isEmpty() || uchar(bytes[0]) != 0x81) {
+                        emit uploadFailed(tr("%1 couldn't be read from its pane").arg(name));
+                        return cancelUpload(id);
+                    }
+                    in->sendBinary({});  // the source reads nothing
+                });
+                connect(in, &WsClient::closed, in, [=, this](int status, const QString &) {
+                    if (status == 1000)
+                        return pipe->end();
+                    emit uploadFailed(tr("%1 couldn't be read from its pane").arg(name));
+                    cancelUpload(id);
+                });
+                m_rex->openData(*in, "/api/data", "rex.data.bytes.v1");
+            });
+        });
+    });
+    sendQueued();
+}
+
+void BlockStream::sendQueued() {
+    // A few streams at a time, as Rex asks, so a drop of hundreds of files
+    // doesn't open hundreds of connections at once.
+    while (m_sending < 8 && !m_queue.isEmpty()) {
+        ++m_sending;
+        m_queue.takeFirst()([this] {
+            --m_sending;
+            sendQueued();
+        });
+    }
+}
+
+void BlockStream::sendFile(const QString &name, const QString &path, const QByteArray &ticket) {
+    auto *file = new QFile(path);
+    if (!file->open(QIODevice::ReadOnly)) {
+        delete file;
+        return emit uploadFailed(tr("Can't read %1").arg(name));
+    }
+    sendBytes(name, file->size(), file, ticket, {});
+}
+
+int BlockStream::sendBytes(const QString &name, qint64 size, QIODevice *source, const QByteArray &ticket,
+                           std::function<void()> ended) {
+    auto *ws = new WsClient(this);
+    source->setParent(ws);
+    auto *process = qobject_cast<QProcess *>(source);
+    const int id = m_nextUpload++;
+    auto welcomed = std::make_shared<bool>(false);
+    auto done = std::make_shared<bool>(false);  // nothing more to send
+    auto over = std::make_shared<bool>(false);
+    // However the upload ends, once: the server closed the stream, refused
+    // it, or it was cancelled, which closes it from this side, and WsClient
+    // reports nothing for that. A failure not explained yet gets a message.
+    auto finish = [this, ws, id, ended, done, over](const QString &failure) {
+        if (std::exchange(*over, true))
+            return;
+        *done = true;
+        m_uploads.removeIf([id](const Upload &upload) { return upload.id == id; });
+        m_uploadTick.start();
+        if (!failure.isEmpty())
+            emit uploadFailed(failure);
+        if (ended)
+            ended();
+        ws->close();
+        // Long enough for what's queued and the close to go out, so the
+        // server ends the stream now rather than wait a minute for a resume.
+        QTimer::singleShot(5000, ws, &QObject::deleteLater);
+    };
+    m_uploads.append({id, name, 0, size, [finish] { finish({}); }});
+    m_uploadTick.start();
+    // After the WELCOME the client sends the content, a window of it at a
+    // time so its progress shows, and an empty message ends the input.
+    auto pump = [this, ws, source, process, id, welcomed, done] {
+        if (!*welcomed || *done)
+            return;
+        qint64 sent = 0;
+        while (ws->bufferedBytes() < 1024 * 1024) {
+            const QByteArray chunk = source->read(64 * 1024);
+            if (chunk.isEmpty())
+                break;
+            ws->sendBinary(chunk);
+            sent += chunk.size();
+        }
+        if (sent > 0) {
+            for (Upload &upload : m_uploads)
+                if (upload.id == id)
+                    upload.sent += sent;
+            if (!m_uploadTick.isActive())
+                m_uploadTick.start();
+        }
+        const bool exhausted = process ? process->state() == QProcess::NotRunning && process->bytesAvailable() == 0
+                                       : source->atEnd();
+        if (exhausted) {
+            *done = true;
+            ws->sendBinary({});
+        }
+    };
+    connect(ws, &WsClient::opened, ws, [ws, ticket] { ws->sendBinary(QByteArray(1, '\x01') + ticket); });
+    connect(ws, &WsClient::binaryMessage, ws, [this, name, welcomed, pump, finish](const QByteArray &bytes) {
+        // A target writes nothing after its WELCOME but the end of its output.
+        if (*welcomed)
+            return;
+        if (bytes.isEmpty() || uchar(bytes[0]) != 0x81)
+            return finish(tr("%1 couldn't be uploaded").arg(name));
+        *welcomed = true;
+        pump();
+    });
+    connect(ws, &WsClient::written, ws, pump);
+    connect(source, &QIODevice::readyRead, ws, pump);
+    if (process)
+        connect(process, &QProcess::finished, ws, pump);
+    // Rex's close codes carry no message for a drop, so say it here.
+    connect(ws, &WsClient::closed, ws, [this, name, finish](int status, const QString &reason) {
+        finish(status == 1000 ? QString()
+                              : tr("%1 didn't finish uploading: %2").arg(name, reason.isEmpty() ? QString::number(status) : reason));
+    });
+    m_rex->openData(*ws, "/api/data", "rex.data.bytes.v1");
+    return id;
+}
+
+QVariantList BlockStream::uploads() const {
+    QVariantList list;
+    for (const Upload &upload : m_uploads)
+        list.append(QVariantMap{{"id", upload.id}, {"name", upload.name}, {"sent", upload.sent}, {"size", upload.size}});
+    return list;
+}
+
+void BlockStream::cancelUpload(int id) {
+    for (const Upload &upload : std::as_const(m_uploads))
+        if (upload.id == id) {
+            // A copy: it removes the upload, and itself with it, as it runs.
+            const auto cancel = upload.cancel;
+            return cancel();
+        }
 }
 
 void BlockStream::download(const QString &path, std::function<void(const QString &, const QString &)> done) {
@@ -343,7 +634,7 @@ void BlockStream::download(RexClient *rex, QObject *context, const QString &sess
     QJsonObject args{{"ref", "download:" + QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"path", path}};
     if (versions.contains(key) && QFile::exists(file))
         args["if_none_match"] = versions.value(key);
-    rex->call("com.superlogical.terminal.download_begin",
+    rex->callBlock("download_begin",
               {{"session_id", sessionId}, {"block_id", blockId}, {"args", args}},
               [rex, context = QPointer<QObject>(context), key, dir, file, done](const QJsonObject &result, const QJsonObject &error) {
         if (!error.isEmpty())

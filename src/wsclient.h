@@ -29,9 +29,13 @@ public:
     void sendText(const QByteArray &utf8);
     void sendBinary(const QByteArray &bytes);
     void close();
+    // Bytes sent that are still waiting to go out, so a big upload can be
+    // sent a piece at a time, each when written() says the last one went.
+    qint64 bufferedBytes() const;
 
 signals:
     void opened();
+    void written();
     void textMessage(const QByteArray &utf8);
     void binaryMessage(const QByteArray &bytes);
     // Also emitted when the connection or the upgrade fails, before opened().

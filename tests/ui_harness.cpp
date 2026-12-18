@@ -13,6 +13,7 @@
 #include <QQuickWindow>
 #include <QMouseEvent>
 #include <QTest>
+#include <QFile>
 #include <QTimer>
 
 #include "../src/terminalitem.h"
@@ -108,6 +109,34 @@ int main(int argc, char *argv[]) {
             QTest::mouseRelease(window, Qt::LeftButton, {}, to.toPoint(), 16);
         });
     }
+    // Drags and drops as a hand would, "ms:x1,y1>x2,y2": press, a pause for
+    // a drag source to answer, then moves and the release. Each step comes
+    // from a timer, so steps keep coming inside a QDrag's own event loop.
+    if (!qEnvironmentVariable("OREX_DRAGDROP").isEmpty()) {
+        const QString v = qEnvironmentVariable("OREX_DRAGDROP");
+        const int start = v.section(':', 0, 0).toInt();
+        const QStringList ends = v.section(':', 1).split('>');
+        const QPoint from(ends[0].section(',', 0, 0).toInt(), ends[0].section(',', 1).toInt());
+        const QPoint to(ends[1].section(',', 0, 0).toInt(), ends[1].section(',', 1).toInt());
+        QTimer::singleShot(start, [window, from] { QTest::mousePress(window, Qt::LeftButton, {}, from); });
+        for (int i = 1; i <= 20; ++i)
+            QTimer::singleShot(start + 500 + 30 * i, [window, p = from + (to - from) * i / 20] { QTest::mouseMove(window, p); });
+        QTimer::singleShot(start + 500 + 30 * 22, [window, to] {
+            QTest::mouseRelease(window, Qt::LeftButton, {}, to);
+            qInfo() << "drag-dropped at" << to;
+        });
+    }
+    // The drop half of a drag between panes, which the offscreen platform
+    // can't drag for real: "ms:block ID:file" hands the pane the offer in
+    // the file, as TerminalItem::offerDrag would have had it.
+    for (const QString &step : qEnvironmentVariable("OREX_ITEMSDROP").split(';', Qt::SkipEmptyParts))
+        QTimer::singleShot(step.section(':', 0, 0).toInt(), [&workspace, step] {
+            auto *terminal = qobject_cast<TerminalItem *>(workspace.paneItem(step.section(':', 1, 2)));
+            QFile file(step.section(':', 3));
+            qInfo() << "items dropped on" << step.section(':', 1, 2) << (terminal && file.open(QIODevice::ReadOnly));
+            if (terminal)
+                emit terminal->itemsDropped(file.readAll(), QPoint(0, 0));
+        });
     // Moves the pointer with no button held, "ms:x,y", after making the
     // window active, as for focus that follows the mouse.
     for (const QString &step : qEnvironmentVariable("OREX_HOVER").split(';', Qt::SkipEmptyParts))
@@ -136,14 +165,15 @@ int main(int argc, char *argv[]) {
             qInfo() << "addRemoteHost" << what;
             workspace.addRemoteHost(what.section('|', 0, 0), what.section('|', 1));
         });
-    // Right-clicks at "ms:x,y" and grabs the menu that opens; then types
-    // OREX_KEYS "ms:Key,Key,…" (Qt key names) into the window.
+    // Right-clicks at "ms:x,y" (or left-clicks, with OREX_CLICKBUTTON=left)
+    // and grabs the menu that opens; then types OREX_KEYS "ms:Key,Key,…"
+    // (Qt key names) into the window.
     if (!qEnvironmentVariable("OREX_RCLICK").isEmpty()) {
         const QString v = qEnvironmentVariable("OREX_RCLICK");
         QTimer::singleShot(v.section(':', 0, 0).toInt(), [window, at = v.section(':', 1)] {
             window->requestActivate();
             const QPoint p(at.section(',', 0, 0).toInt(), at.section(',', 1).toInt());
-            QTest::mouseClick(window, Qt::RightButton, {}, p);
+            QTest::mouseClick(window, qEnvironmentVariable("OREX_CLICKBUTTON") == "left" ? Qt::LeftButton : Qt::RightButton, {}, p);
             QTimer::singleShot(400, [window] {
                 window->grabWindow().save(qEnvironmentVariable("OREX_HOVER_DIR", "/tmp") + "/rclick.png");
                 qInfo() << "right-clicked, menu grabbed";
@@ -177,6 +207,16 @@ int main(int argc, char *argv[]) {
             QCoreApplication::sendEvent(window, &e);
         });
     }
+    // Drops local files on a pane, "ms:block ID:path|path", as a drag from
+    // the file manager would; the cell is the pane's top left.
+    for (const QString &step : qEnvironmentVariable("OREX_DROP").split(';', Qt::SkipEmptyParts))
+        QTimer::singleShot(step.section(':', 0, 0).toInt(), [&workspace, step] {
+            const QString blockId = step.section(':', 1, 2);
+            auto *terminal = qobject_cast<TerminalItem *>(workspace.paneItem(blockId));
+            qInfo() << "drop on" << blockId << (terminal ? "" : "(no such pane)");
+            if (terminal)
+                emit terminal->filesDropped(step.section(':', 3).split('|'), QPoint(0, 0));
+        });
     // Extra screenshots at "ms,ms,…", to catch the middle of an animation.
     for (const QString &at : qEnvironmentVariable("OREX_GRABS").split(',', Qt::SkipEmptyParts))
         QTimer::singleShot(at.toInt(), [=] { window->grabWindow().save(QStringLiteral("%1-at%2.png").arg(prefix, at)); });

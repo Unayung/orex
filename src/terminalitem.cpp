@@ -12,6 +12,7 @@
 #include <QClipboard>
 #include <QCursor>
 #include <QDateTime>
+#include <QDrag>
 #include <QImage>
 #include <QStandardPaths>
 #include <QDropEvent>
@@ -652,7 +653,7 @@ bool TerminalItem::Private::pasteImage(QClipboard::Mode mode)
         + QDateTime::currentDateTime().toString("/'paste-'yyyyMMdd-hhmmss-zzz'.png'");
     if (!image.save(path))
         return false;
-    emit q->filesDropped({path});
+    emit q->filesDropped({path}, QPoint(-1, -1));
     return true;
 }
 
@@ -1465,6 +1466,12 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
         d->dragBar(pos.y(), height());
         return;
     }
+    if (event->button() == Qt::LeftButton && m_dragSource) {
+        m_dragItems.clear();
+        m_dragUrls.clear();
+        m_pressPos = pos;
+        emit dragRequested(QPoint(qFloor(pos.x() / d->cellWidth), qFloor(pos.y() / d->cellHeight)));
+    }
     if (d->pressReported || d->mouseTracking(event->modifiers())) {
         d->pressReported = true;
         d->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, mapButton(event->button()), event->modifiers(), pos, true);
@@ -1508,6 +1515,11 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
         d->dragBar(pos.y(), height());
         return;
     }
+    if ((event->buttons() & Qt::LeftButton) && !m_dragItems.isEmpty() &&
+        (pos - m_pressPos).manhattanLength() >= QGuiApplication::styleHints()->startDragDistance()) {
+        startDrag(pos);
+        return;
+    }
     if (d->pressReported) {
         GhosttyMouseButton button = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
         for (Qt::MouseButton b : {Qt::LeftButton, Qt::MiddleButton, Qt::RightButton}) {
@@ -1541,9 +1553,38 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
         d->applySelection(&selection);
 }
 
+void TerminalItem::offerDrag(const QByteArray &items, const QList<QUrl> &urls)
+{
+    m_dragItems = items;
+    m_dragUrls = urls;
+}
+
+void TerminalItem::startDrag(QPointF pos)
+{
+    auto *mime = new QMimeData;
+    mime->setData(kItemsMime, std::exchange(m_dragItems, {}));
+    if (!m_dragUrls.isEmpty())
+        mime->setUrls(std::exchange(m_dragUrls, {}));
+    auto *drag = new QDrag(this);
+    drag->setMimeData(mime);
+    drag->exec(Qt::CopyAction);
+    // The button came up wherever the drag ended, so finish the press here:
+    // for the program that had it, or for the selection it began.
+    if (d->pressReported) {
+        d->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT, {}, pos, false);
+        d->pressReported = false;
+    } else {
+        ghostty_selection_gesture_event_set(d->gestureRelease, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, nullptr);
+        ghostty_selection_gesture_event(d->gesture, d->term, d->gestureRelease, nullptr);
+        d->applySelection(nullptr);
+    }
+}
+
 void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
 {
     event->accept();
+    m_dragItems.clear();
+    m_dragUrls.clear();
     if (d->barDrag) {
         d->barDrag = false;
         update();
@@ -1600,6 +1641,8 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
 
 void TerminalItem::dragEnterEvent(QDragEnterEvent *event)
 {
+    if (event->mimeData()->hasFormat(kItemsMime))
+        return event->acceptProposedAction();
     const QList<QUrl> urls = event->mimeData()->urls();
     if (std::any_of(urls.cbegin(), urls.cend(), [](const QUrl &u) { return u.isLocalFile(); }))
         event->acceptProposedAction();
@@ -1607,6 +1650,14 @@ void TerminalItem::dragEnterEvent(QDragEnterEvent *event)
 
 void TerminalItem::dropEvent(QDropEvent *event)
 {
+    const QPoint cell(qFloor(event->position().x() / d->cellWidth), qFloor(event->position().y() / d->cellHeight));
+    // From another pane of orex: Rex items, which can come from any machine,
+    // rather than the local files the drag also offers to other apps.
+    if (event->mimeData()->hasFormat(kItemsMime)) {
+        event->acceptProposedAction();
+        forceActiveFocus(Qt::OtherFocusReason);
+        return emit itemsDropped(event->mimeData()->data(kItemsMime), cell);
+    }
     QStringList paths;
     for (const QUrl &url : event->mimeData()->urls())
         if (url.isLocalFile())
@@ -1615,7 +1666,8 @@ void TerminalItem::dropEvent(QDropEvent *event)
         return;
     event->acceptProposedAction();
     forceActiveFocus(Qt::OtherFocusReason);
-    emit filesDropped(paths);
+    emit filesDropped(paths, QPoint(qFloor(event->position().x() / d->cellWidth),
+                                    qFloor(event->position().y() / d->cellHeight)));
 }
 
 // Qt sends this after the second press of a double click, which the gesture

@@ -6,6 +6,11 @@
 
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QIODevice>
+#include <QPoint>
+#include <QVariantList>
 #include <functional>
 #include <QJsonObject>
 #include <QObject>
@@ -39,8 +44,23 @@ public:
     // link under it with url_clicked.
     void click(int column, int row, const QString &mods);
     // Uploads local files to the terminal's machine as one batch. Once all
-    // have arrived, the terminal types their paths.
+    // have arrived, the terminal types their paths. For servers older than
+    // the block drop method.
     void upload(const QStringList &paths);
+    // Drops local files and folders on the block, at a cell (or none, for a
+    // paste: x < 0). `here` says the block runs on this machine, so it gets
+    // their paths; elsewhere it asks for their content, which goes over a
+    // data stream each, and the block puts them where it chooses, such as a
+    // shell's current folder, and types their paths.
+    void drop(const QStringList &paths, QPoint cell, bool here);
+    // Drops Rex items dragged out of another block of the session, as its
+    // drag method gave them, refs and all. `sameMachine` says both blocks run
+    // on one machine, so the target gets their paths. Whatever content the
+    // target asks for is copied from the source block's streams.
+    void dropItems(const QString &fromBlock, const QJsonArray &items, QPoint cell, bool sameMachine);
+    // Files on their way to the block: id, name, sent and size in bytes.
+    QVariantList uploads() const;
+    void cancelUpload(int id);
     // Fetches a file from the terminal's machine into orex's cache, then calls
     // done with its local path, or with why it couldn't. A relative path is
     // relative to where the terminal's program runs, as agents print them.
@@ -63,8 +83,36 @@ signals:
     void ended(const QString &reason);
     // Something went wrong with an upload, for the status line.
     void uploadFailed(const QString &message);
+    // uploads() changed: one started, made progress, or ended.
+    void uploadsChanged();
 
 private:
+    // Streams `source` over a rex.data.bytes.v1 connection opened with
+    // `ticket`, a piece at a time, listed in uploads() until it ends, then
+    // calls `ended`. A QProcess source is done when it exits. Returns the
+    // upload's id.
+    int sendBytes(const QString &name, qint64 size, QIODevice *source, const QByteArray &ticket,
+                  std::function<void()> ended);
+    // A local file, for upload_begin's ticket.
+    void sendFile(const QString &name, const QString &path, const QByteArray &ticket);
+    // Queue one dropped item's content for the data ref the block named:
+    // a local file or folder, or what another block's ref serves.
+    void sendItem(const QFileInfo &info, const QString &ref);
+    void relay(const QString &name, qint64 size, const QString &fromBlock, const QString &fromRef, const QString &toRef);
+    void sendQueued();
+    // Items waiting for a stream; each starts when called, and calls its
+    // argument once its stream has ended.
+    QList<std::function<void(std::function<void()>)>> m_queue;
+    int m_sending = 0;
+    struct Upload {
+        int id;
+        QString name;
+        qint64 sent = 0, size = 0;
+        std::function<void()> cancel;
+    };
+    QList<Upload> m_uploads;
+    int m_nextUpload = 1;
+    QTimer m_uploadTick;  // coalesces progress into a few uploadsChanged a second
     void onBinary(const QByteArray &bytes);
     void onWelcome(const QByteArray &welcome);
     // After a drop: sends a RESUME on a new connection, again every so often

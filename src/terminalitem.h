@@ -7,6 +7,7 @@
 #include <QColor>
 #include <QJsonObject>
 #include <QQuickPaintedItem>
+#include <QUrl>
 
 typedef struct GhosttyTerminalImpl *GhosttyTerminal;
 
@@ -61,6 +62,14 @@ public:
 
     void paint(QPainter *painter) override;
 
+    // For a block whose items can be dragged out, such as a file browser:
+    // a left press asks for what's under it with dragRequested, and once
+    // offerDrag answers, moving away drags that out as Rex items (and as
+    // local files, when `urls` has any), instead of selecting text.
+    void setDragSource(bool on) { m_dragSource = on; }
+    void offerDrag(const QByteArray &items, const QList<QUrl> &urls);
+    static constexpr char kItemsMime[] = "application/x-orex-rex-items";
+
 signals:
     // A right click, at a point in the item, for the pane's context menu.
     void contextMenuRequested(QPointF position);
@@ -77,8 +86,13 @@ signals:
     // server sees it, with mods written the way Rex writes them ("ctrl+alt").
     // The server decides whether a link was hit and says so in url_clicked.
     void clicked(int column, int row, const QString &mods);
-    // Local files dropped on the terminal, to upload to its machine.
-    void filesDropped(const QStringList &paths);
+    // Local files and folders dropped on the terminal at a cell, to hand to
+    // its block. A pasted image comes with no cell: (-1, -1).
+    void filesDropped(const QStringList &paths, QPoint cell);
+    // A left press on a drag source, at a cell, for offerDrag.
+    void dragRequested(QPoint cell);
+    // Items dragged out of a pane of orex dropped here, as offerDrag got them.
+    void itemsDropped(const QByteArray &items, QPoint cell);
     // The pointer is over a file path on screen (empty when it leaves one), at a
     // point in the item. The path is as the program printed it, maybe relative.
     void pathHovered(const QString &path, QPointF position);
@@ -105,7 +119,12 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
+    void startDrag(QPointF pos);
     bool m_copyOnSelect = true;
+    bool m_dragSource = false;
+    QByteArray m_dragItems;  // the offer for the press in progress
+    QList<QUrl> m_dragUrls;
+    QPointF m_pressPos;
     struct Private;
     Private *d;
 };
