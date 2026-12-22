@@ -2986,16 +2986,26 @@ void Workspace::openPath(const QString &blockId, const QString &path, bool inApp
     const QString session = m_sessionId;
     const QJsonObject args{{"ref", "download:" + QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"path", path}};
     rex->callBlock("download_begin", {{"session_id", session}, {"block_id", blockId}, {"args", args}},
-                   [rex = QPointer<RexClient>(rex), session, blockId, failed](const QJsonObject &file, const QJsonObject &error) {
+                   [this, rex = QPointer<RexClient>(rex), session, blockId, failed](const QJsonObject &file, const QJsonObject &error) {
         if (!error.isEmpty())
             return failed(error.value("message").toString());
         if (!rex)
             return;
         const QJsonObject item{{"kind", "file"}, {"path", file.value("path")}};
-        rex->call("session.open_items", {{"session_id", session}, {"opener", blockId}, {"items", QJsonArray{item}}},
-                  [failed](const QJsonObject &, const QJsonObject &error) {
+        // The next file takes the place of the last one, if that's still on
+        // screen: it opens beside it, which then closes. The server picks the
+        // block by type, so the old one's open method might be the wrong one.
+        const QString last = m_openedBlock;
+        const bool replace = last != blockId && std::any_of(m_placed.cbegin(), m_placed.cend(),
+                                                            [&last](const auto &placed) { return placed.first == last; });
+        rex->call("session.open_items", {{"session_id", session}, {"opener", replace ? last : blockId},
+                                         {"items", QJsonArray{item}}},
+                  [this, rex, session, last, replace, failed](const QJsonObject &opened, const QJsonObject &error) {
             if (!error.isEmpty())
-                failed(error.value("message").toString());
+                return failed(error.value("message").toString());
+            m_openedBlock = opened.value("block_id").toString();
+            if (replace && rex)
+                rex->call("block.close", {{"session_id", session}, {"block_id", last}});
         });
     });
 }

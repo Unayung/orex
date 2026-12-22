@@ -534,6 +534,7 @@ private:
     struct DraggedLayer { QPointF frame; QList<QPair<QString, QPointF>> panes; };
     QHash<QString, DraggedLayer> m_layerPanes;
     // Blocks of the active tab as drawn, with rects in window fractions.
+    QString m_openedBlock; // the pane the last clicked path opened in
     QList<QPair<QString, QRectF>> m_placed;
     QHash<QString, QPair<qreal, qint64>> m_lastResize;  // a split's last asked ratio, and when
     QHash<QString, QUrl> m_forwards;  // host and port on another machine: where its forward listens here
