@@ -12,7 +12,7 @@
 
 // The API revision this client was written against. The server translates
 // older and newer shapes, so this only moves when orex uses something new.
-static constexpr int kApiRevision = 52; // 13: download_begin; 37: undoable closes; 52: block host, ui, drag, drop
+static constexpr int kApiRevision = 64; // 13: download_begin; 37: undoable closes; 52: block host, ui, drag, drop; 64: open_items
 
 RexClient::RexClient(QObject *parent) : QObject(parent) {
     connect(&m_ws, &WsClient::opened, this, [this] {

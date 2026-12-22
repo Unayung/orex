@@ -1648,7 +1648,7 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
         const QString path = d->pathAt(qFloor(event->position().x() / d->cellWidth),
                                        qFloor(event->position().y() / d->cellHeight), nullptr);
         if (!path.isEmpty()) {
-            emit pathClicked(path);
+            emit pathClicked(path, event->modifiers() & Qt::ControlModifier);
             return;
         }
     }

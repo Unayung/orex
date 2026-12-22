@@ -179,6 +179,7 @@ int main(int argc, char *argv[]) {
             workspace.addRemoteHost(what.section('|', 0, 0), what.section('|', 1));
         });
     // Right-clicks at "ms:x,y" (or left-clicks, with OREX_CLICKBUTTON=left)
+    // with Ctrl held if OREX_CLICKMODS=ctrl
     // and grabs the menu that opens; then types OREX_KEYS "ms:Key,Key,…"
     // (Qt key names) into the window.
     if (!qEnvironmentVariable("OREX_RCLICK").isEmpty()) {
@@ -186,7 +187,8 @@ int main(int argc, char *argv[]) {
         QTimer::singleShot(v.section(':', 0, 0).toInt(), [window, at = v.section(':', 1)] {
             window->requestActivate();
             const QPoint p(at.section(',', 0, 0).toInt(), at.section(',', 1).toInt());
-            QTest::mouseClick(window, qEnvironmentVariable("OREX_CLICKBUTTON") == "left" ? Qt::LeftButton : Qt::RightButton, {}, p);
+            QTest::mouseClick(window, qEnvironmentVariable("OREX_CLICKBUTTON") == "left" ? Qt::LeftButton : Qt::RightButton,
+                              qEnvironmentVariable("OREX_CLICKMODS") == "ctrl" ? Qt::ControlModifier : Qt::NoModifier, p);
             QTimer::singleShot(400, [window] {
                 window->grabWindow().save(qEnvironmentVariable("OREX_HOVER_DIR", "/tmp") + "/rclick.png");
                 qInfo() << "right-clicked, menu grabbed";

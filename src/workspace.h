@@ -460,6 +460,9 @@ private:
     // its session is muted. The title gets the session's name after it.
     void notify(Host *host, const QString &blockId, const QString &heading, const QString &body, bool urgent);
     void clipboardWritten(Host *host, const QString &sessionId, const QString &blockId, const QJsonObject &copy);
+    // Opens a file a pane's program printed the path of: in a new pane beside
+    // it, or fetched and opened with the desktop's app.
+    void openPath(const QString &blockId, const QString &path, bool inApp);
     // Shows a status for a few seconds, for errors of single actions.
     void flashStatus(const QString &status);
 

@@ -1559,21 +1559,8 @@ void Workspace::layoutPanes() {
             connect(pane.terminal, &TerminalItem::itemsDropped, this, [this, blockId](const QByteArray &items, QPoint cell) {
                 dropItems(blockId, items, cell);
             });
-            // A file an agent mentioned: fetched from the pane's machine (so a
-            // path on m5 works too), then opened with the desktop's own app.
-            connect(pane.terminal, &TerminalItem::pathClicked, this, [this, blockId](const QString &path) {
-                BlockStream *stream = m_panes.value(blockId).stream;
-                if (!stream)
-                    return;
-                m_previewTimer.stop();
-                emit pathPreviewHidden();
-                const QString name = QFileInfo(path).fileName();
-                flashStatus(tr("Opening %1…").arg(name));
-                stream->download(path, [this, name](const QString &file, const QString &error) {
-                    if (!error.isEmpty())
-                        return flashStatus(tr("Couldn't open %1: %2").arg(name, error));
-                    QDesktopServices::openUrl(QUrl::fromLocalFile(file));
-                });
+            connect(pane.terminal, &TerminalItem::pathClicked, this, [this, blockId](const QString &path, bool inApp) {
+                openPath(blockId, path, inApp);
             });
             connect(pane.terminal, &TerminalItem::pathHovered, this,
                     [this, blockId, terminal = pane.terminal](const QString &path, QPointF position) {
@@ -2971,6 +2958,46 @@ void Workspace::dropItems(const QString &blockId, const QByteArray &json, QPoint
     if (items.isEmpty())
         return flashStatus(tr("This pane doesn't take these"));
     stream->dropItems(from, items, cell, offer.value("machine").toString() == machineOf(info, m_host->key));
+}
+
+void Workspace::openPath(const QString &blockId, const QString &path, bool inApp) {
+    BlockStream *stream = m_panes.value(blockId).stream;
+    if (!stream || !m_host)
+        return;
+    m_previewTimer.stop();
+    emit pathPreviewHidden();
+    const QString name = QFileInfo(path).fileName();
+    auto failed = [this, name](const QString &why) { flashStatus(tr("Couldn't open %1: %2").arg(name, why)); };
+    // The server opens only its own machine's files beside a pane, so a pane
+    // that runs on another host (`rex split --host`) gets the desktop's app.
+    if (inApp || m_host->rex->revision() < 64 || !blockHost(m_host, m_sessionId, blockId).isEmpty()) {
+        flashStatus(tr("Opening %1…").arg(name));
+        // Fetched from the pane's machine, so a path on m5 works too.
+        stream->download(path, [failed](const QString &file, const QString &error) {
+            if (!error.isEmpty())
+                return failed(error);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(file));
+        });
+        return;
+    }
+    // open_items takes absolute paths only. download_begin answers with one,
+    // found from the program's directory; its ticket goes unused.
+    RexClient *rex = m_rex;
+    const QString session = m_sessionId;
+    const QJsonObject args{{"ref", "download:" + QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"path", path}};
+    rex->callBlock("download_begin", {{"session_id", session}, {"block_id", blockId}, {"args", args}},
+                   [rex = QPointer<RexClient>(rex), session, blockId, failed](const QJsonObject &file, const QJsonObject &error) {
+        if (!error.isEmpty())
+            return failed(error.value("message").toString());
+        if (!rex)
+            return;
+        const QJsonObject item{{"kind", "file"}, {"path", file.value("path")}};
+        rex->call("session.open_items", {{"session_id", session}, {"opener", blockId}, {"items", QJsonArray{item}}},
+                  [failed](const QJsonObject &, const QJsonObject &error) {
+            if (!error.isEmpty())
+                failed(error.value("message").toString());
+        });
+    });
 }
 
 void Workspace::cancelUpload(const QString &blockId, int id) {

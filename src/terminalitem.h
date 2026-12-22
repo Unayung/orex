@@ -101,8 +101,9 @@ signals:
     // The pointer is over a file path on screen (empty when it leaves one), at a
     // point in the item. The path is as the program printed it, maybe relative.
     void pathHovered(const QString &path, QPointF position);
-    // A click on a file path, instead of a click sent to the server.
-    void pathClicked(const QString &path);
+    // A click on a file path, instead of a click sent to the server. With Ctrl
+    // it asks for the desktop's app.
+    void pathClicked(const QString &path, bool inApp);
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
