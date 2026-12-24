@@ -261,12 +261,18 @@ void BlockStream::requestSize(int cols, int rows) {
 }
 
 void BlockStream::sendSize() {
-    if (m_pendingSize.isEmpty())
+    if (m_pendingSize.isEmpty() || !m_terminal)
         return;
+    // The cell's size goes along because a program that asks for the mouse in
+    // pixels (mode 1016), as Claude Code does, turns them back into cells with
+    // the pty's. Without it that's another client's or a default, and a
+    // selection lands further off the further it is from the top left.
+    const QSize cell = m_terminal->cellSize();
     m_rex->callBlock("resize",
                 {{"session_id", m_sessionId},
                  {"block_id", m_blockId},
-                 {"args", QJsonObject{{"columns", m_pendingSize.width()}, {"rows", m_pendingSize.height()}}}});
+                 {"args", QJsonObject{{"columns", m_pendingSize.width()}, {"rows", m_pendingSize.height()},
+                                      {"cell_width_px", cell.width()}, {"cell_height_px", cell.height()}}}});
 }
 
 void BlockStream::click(int column, int row, const QString &mods) {

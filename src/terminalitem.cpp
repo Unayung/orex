@@ -1046,6 +1046,11 @@ TerminalItem::~TerminalItem()
     delete d;
 }
 
+QSize TerminalItem::cellSize() const
+{
+    return QSize(d->cellWidth, d->cellHeight);
+}
+
 // The properties report the grid that fits the item, which is what
 // gridSizeChanged announces, not the size the server last gave resizeGrid.
 int TerminalItem::cols() const
@@ -1461,7 +1466,9 @@ void TerminalItem::setFontSize(qreal points)
     d->pointSize = points;
     d->setupFont();
     // New cells change how many fit; the server's resize message then
-    // brings the local terminal to the same size.
+    // brings the local terminal to the same size. The server wants the new
+    // cell size even if the same number fit.
+    d->fitCols = 0;
     d->refit(this);
     update();
     emit fontSizeChanged();

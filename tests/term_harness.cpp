@@ -403,6 +403,17 @@ int main(int argc, char **argv)
     check("SGR wheel up at (5,3)", "\x1b[<64;6;4M");
     wheel(window, cellCenter(5, 3), -120);
     check("SGR wheel down at (5,3)", "\x1b[<65;6;4M");
+    // In pixels, the program divides by the cell size orex gives the server.
+    item.feed("\x1b[?1016h");
+    expect("cellSize is the size cells are drawn at", QSizeF(item.cellSize()) == cellSize());
+    mouse(window, QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton, cellCenter(5, 15));
+    int px = 0, py = 0;
+    std::sscanf(captured.constData(), "\x1b[<0;%d;%dM", &px, &py);
+    expect("a pixel report divides back to its cell",
+           px / item.cellSize().width() == 5 && py / item.cellSize().height() == 15, QString::fromLatin1(captured.mid(1)));
+    mouse(window, QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton, cellCenter(5, 15));
+    captured.clear();
+    item.feed("\x1b[?1016l\x1b[?1006h");
     // Row 1 now shows scrollback output.
     drag(window, cellCenter(0, 1), cellEnd(3, 1), Qt::ShiftModifier);
     check("Shift+drag sends no report", "");

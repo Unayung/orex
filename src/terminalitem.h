@@ -30,6 +30,8 @@ public:
     ~TerminalItem() override;
 
     int cols() const;
+    // One cell in the units mouse positions are reported in.
+    QSize cellSize() const;
     int rows() const;
 
     QColor selectionColor() const;
