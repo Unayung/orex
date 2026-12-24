@@ -887,8 +887,6 @@ void Workspace::fetchAgent(Host *host, const QString &sessionId, const QString &
         program.process = process;
         program.cwd = cwd;
         m_agents.insert(blockId, agent);
-        if (TerminalItem *terminal = m_panes.value(blockId).terminal)
-            terminal->setPathClicks(!agent.isEmpty());
         updatePaneSlot(blockId, "icon", agentIcon(agent));
         programChanged(host, blockId);
     });
@@ -1555,7 +1553,6 @@ void Workspace::layoutPanes() {
             });
             // A file browser's files and folders can be dragged to other panes.
             pane.terminal->setDragSource(info.value("drag").toBool());
-            pane.terminal->setPathClicks(!m_agents.value(blockId).isEmpty());
             connect(pane.terminal, &TerminalItem::dragRequested, this, [this, blockId](QPoint cell) {
                 offerDrag(blockId, cell);
             });
@@ -2856,15 +2853,17 @@ void Workspace::showPathPreview() {
     BlockStream *stream = m_panes.value(m_previewBlock).stream;
     if (!stream || m_previewPath.isEmpty())
         return;
-    const QString block = m_previewBlock, path = m_previewPath, name = QFileInfo(path).fileName();
+    const QString block = m_previewBlock, path = m_previewPath, name = QFileInfo(QDir::cleanPath(path)).fileName();
+    const TerminalItem *terminal = m_panes.value(block).terminal;
+    const bool shift = terminal && terminal->programTakesMouse();
     static const QStringList images{"png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"};
     if (!images.contains(QFileInfo(path).suffix().toLower()))
-        return emit pathPreview(name, QString(), m_previewAt.x(), m_previewAt.y());
-    stream->download(path, [this, block, path, name](const QString &file, const QString &) {
+        return emit pathPreview(name, QString(), shift, m_previewAt.x(), m_previewAt.y());
+    stream->download(path, [this, block, path, name, shift](const QString &file, const QString &) {
         if (block != m_previewBlock || path != m_previewPath)
             return; // the pointer has moved on
-        emit pathPreview(name, file.isEmpty() ? QString() : QUrl::fromLocalFile(file).toString(), m_previewAt.x(),
-                         m_previewAt.y());
+        emit pathPreview(name, file.isEmpty() ? QString() : QUrl::fromLocalFile(file).toString(), shift,
+                         m_previewAt.x(), m_previewAt.y());
     });
 }
 

@@ -1306,6 +1306,7 @@ ApplicationWindow {
                         id: pathPeek
                         property string name
                         property string image
+                        property bool shift // the program takes a plain click
                         visible: false
                         z: 50
                         width: peekColumn.width + 16
@@ -1328,15 +1329,16 @@ ApplicationWindow {
                                 sourceSize.height: 240
                             }
                             Label {
-                                text: qsTr("%1 · click to open").arg(pathPeek.name)
+                                text: (pathPeek.shift ? qsTr("%1 · Shift+click to open") : qsTr("%1 · click to open")).arg(pathPeek.name)
                                 color: theme.foreground
                                 font.pixelSize: 12
                             }
                         }
                         Connections {
                             target: backend
-                            function onPathPreview(name, image, x, y) {
+                            function onPathPreview(name, image, shift, x, y) {
                                 pathPeek.name = name
+                                pathPeek.shift = shift
                                 pathPeek.image = image
                                 pathPeek.x = Math.max(4, Math.min(x + 12, paneArea.width - 384))
                                 // Below the pointer, or above it near the bottom.

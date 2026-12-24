@@ -919,6 +919,11 @@ void TerminalItem::Private::updateHover(QPointF pos)
         emit q->pathHovered(path, pos);
 }
 
+bool TerminalItem::programTakesMouse() const
+{
+    return d->mouseTracking(Qt::NoModifier);
+}
+
 QByteArray TerminalItem::Private::selectionText() const
 {
     if (!hasSelection)
@@ -1503,9 +1508,7 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
         m_pressPos = pos;
         emit dragRequested(QPoint(qFloor(pos.x() / d->cellWidth), qFloor(pos.y() / d->cellHeight)));
     }
-    const bool onPath = m_pathClicks && event->button() == Qt::LeftButton &&
-                        !d->pathAt(qFloor(pos.x() / d->cellWidth), qFloor(pos.y() / d->cellHeight), nullptr).isEmpty();
-    if (d->pressReported || (!onPath && d->mouseTracking(event->modifiers()))) {
+    if (d->pressReported || d->mouseTracking(event->modifiers())) {
         d->pressReported = true;
         d->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, mapButton(event->button()), event->modifiers(), pos, true);
         return;

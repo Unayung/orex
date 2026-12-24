@@ -202,10 +202,12 @@ int main(int argc, char *argv[]) {
             });
         });
     }
-    // OREX_CLICKS "ms:x,y;…" left-clicks at each point.
+    // OREX_CLICKS "ms:x,y;…" left-clicks at each point, "ms:x,y,shift" with Shift.
     for (const QString &step : qEnvironmentVariable("OREX_CLICKS").split(';', Qt::SkipEmptyParts))
         QTimer::singleShot(step.section(':', 0, 0).toInt(), [window, at = step.section(':', 1)] {
-            QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(at.section(',', 0, 0).toInt(), at.section(',', 1).toInt()));
+            QTest::mouseClick(window, Qt::LeftButton,
+                              at.endsWith(",shift") ? Qt::ShiftModifier : Qt::NoModifier,
+                              QPoint(at.section(',', 0, 0).toInt(), at.section(',', 1, 1).toInt()));
         });
     if (!qEnvironmentVariable("OREX_KEYS").isEmpty()) {
         const QString v = qEnvironmentVariable("OREX_KEYS");

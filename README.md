@@ -156,9 +156,8 @@ a pane beside that one, in Rex's file viewer or whatever your Rex config opens
 its type with; the next file you click takes that pane's place. Ctrl+click fetches it from the pane's machine, so a pane on
 another host works too, and opens it with the desktop's app for it. A plain
 click does that as well on servers older than API revision 64, and in a pane
-that `--host` runs on another machine. In a pane running a coding agent, a
-click on a path always opens it; while another program uses the mouse, hold
-Shift too.
+that `--host` runs on another machine. While a program uses the mouse, as
+Claude Code does, hold Shift too; the hint by the pointer says so.
 Drop files or folders on a pane to copy them to that pane's machine; their
 paths are typed in once they arrive, and a file browser puts them in its
 folder. While they copy, the pane's header shows how much has gone; click it

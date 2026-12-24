@@ -303,7 +303,7 @@ signals:
     void paneMenuRequested(const QString &blockId, qreal x, qreal y, bool hasSelection, bool floating, bool zoomed);
     // A file path under the pointer, at a point in the pane area: its name, and
     // for an image, a file URL to show it from (empty otherwise).
-    void pathPreview(const QString &name, const QString &image, qreal x, qreal y);
+    void pathPreview(const QString &name, const QString &image, bool shift, qreal x, qreal y);
     void pathPreviewHidden();
     // Something was closed that undoClose() can bring back for undoSeconds.
     void closedForUndo(const QString &message);
