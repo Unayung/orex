@@ -1503,7 +1503,9 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
         m_pressPos = pos;
         emit dragRequested(QPoint(qFloor(pos.x() / d->cellWidth), qFloor(pos.y() / d->cellHeight)));
     }
-    if (d->pressReported || d->mouseTracking(event->modifiers())) {
+    const bool onPath = m_pathClicks && event->button() == Qt::LeftButton &&
+                        !d->pathAt(qFloor(pos.x() / d->cellWidth), qFloor(pos.y() / d->cellHeight), nullptr).isEmpty();
+    if (d->pressReported || (!onPath && d->mouseTracking(event->modifiers()))) {
         d->pressReported = true;
         d->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, mapButton(event->button()), event->modifiers(), pos, true);
         return;

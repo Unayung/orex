@@ -150,13 +150,14 @@ through a forward to it (`rex forward open`), which stays until orex quits, so
 a dev server or a sign-in page there opens here; Close Port Forward in the
 command palette ends one sooner. orex won't open a file that
 could run a program, such as a script or a `.desktop` file.
-Point at a file path a program printed, such as an agent's `docs/report.md`,
+Point at a file or folder path a program printed, such as an agent's `docs/report.md`,
 and it's underlined, with a look at it if it's an image. Click it to open it in
 a pane beside that one, in Rex's file viewer or whatever your Rex config opens
 its type with; the next file you click takes that pane's place. Ctrl+click fetches it from the pane's machine, so a pane on
 another host works too, and opens it with the desktop's app for it. A plain
 click does that as well on servers older than API revision 64, and in a pane
-that `--host` runs on another machine. While a program uses the mouse, hold
+that `--host` runs on another machine. In a pane running a coding agent, a
+click on a path always opens it; while another program uses the mouse, hold
 Shift too.
 Drop files or folders on a pane to copy them to that pane's machine; their
 paths are typed in once they arrive, and a file browser puts them in its

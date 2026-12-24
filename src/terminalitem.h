@@ -73,6 +73,9 @@ public:
     // local files, when `urls` has any), instead of selecting text.
     void setDragSource(bool on) { m_dragSource = on; }
     void offerDrag(const QByteArray &items, const QList<QUrl> &urls);
+    // For a pane running an agent: a left click on a file path opens it even
+    // while the program takes the mouse, as Claude Code does.
+    void setPathClicks(bool on) { m_pathClicks = on; }
     static constexpr char kItemsMime[] = "application/x-orex-rex-items";
 
 signals:
@@ -128,6 +131,7 @@ private:
     void startDrag(QPointF pos);
     bool m_copyOnSelect = true;
     bool m_dragSource = false;
+    bool m_pathClicks = false;
     QByteArray m_dragItems;  // the offer for the press in progress
     QList<QUrl> m_dragUrls;
     QPointF m_pressPos;

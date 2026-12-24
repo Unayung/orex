@@ -887,6 +887,8 @@ void Workspace::fetchAgent(Host *host, const QString &sessionId, const QString &
         program.process = process;
         program.cwd = cwd;
         m_agents.insert(blockId, agent);
+        if (TerminalItem *terminal = m_panes.value(blockId).terminal)
+            terminal->setPathClicks(!agent.isEmpty());
         updatePaneSlot(blockId, "icon", agentIcon(agent));
         programChanged(host, blockId);
     });
@@ -1553,6 +1555,7 @@ void Workspace::layoutPanes() {
             });
             // A file browser's files and folders can be dragged to other panes.
             pane.terminal->setDragSource(info.value("drag").toBool());
+            pane.terminal->setPathClicks(!m_agents.value(blockId).isEmpty());
             connect(pane.terminal, &TerminalItem::dragRequested, this, [this, blockId](QPoint cell) {
                 offerDrag(blockId, cell);
             });
@@ -2980,18 +2983,12 @@ void Workspace::openPath(const QString &blockId, const QString &path, bool inApp
         });
         return;
     }
-    // open_items takes absolute paths only. download_begin answers with one,
-    // found from the program's directory; its ticket goes unused.
     RexClient *rex = m_rex;
     const QString session = m_sessionId;
-    const QJsonObject args{{"ref", "download:" + QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"path", path}};
-    rex->callBlock("download_begin", {{"session_id", session}, {"block_id", blockId}, {"args", args}},
-                   [this, rex = QPointer<RexClient>(rex), session, blockId, failed](const QJsonObject &file, const QJsonObject &error) {
-        if (!error.isEmpty())
-            return failed(error.value("message").toString());
+    auto open = [this, rex = QPointer<RexClient>(rex), session, blockId, failed](const QString &kind, const QJsonValue &path) {
         if (!rex)
             return;
-        const QJsonObject item{{"kind", "file"}, {"path", file.value("path")}};
+        const QJsonObject item{{"kind", kind}, {"path", path}};
         // The next file takes the place of the last one, if that's still on
         // screen: it opens beside it, which then closes. The server picks the
         // block by type, so the old one's open method might be the wrong one.
@@ -3006,6 +3003,25 @@ void Workspace::openPath(const QString &blockId, const QString &path, bool inApp
             m_openedBlock = opened.value("block_id").toString();
             if (replace && rex)
                 rex->call("block.close", {{"session_id", session}, {"block_id", last}});
+        });
+    };
+    // open_items takes absolute paths only. download_begin answers with one,
+    // found from the program's directory; its ticket goes unused. It refuses a
+    // folder, so list_dir answers for those.
+    const QJsonObject args{{"ref", "download:" + QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"path", path}};
+    rex->callBlock("download_begin", {{"session_id", session}, {"block_id", blockId}, {"args", args}},
+                   [rex = QPointer<RexClient>(rex), session, blockId, path, open, failed](const QJsonObject &file, const QJsonObject &error) {
+        if (error.isEmpty())
+            return open("file", file.value("path"));
+        if (!rex)
+            return;
+        const QString why = error.value("message").toString();
+        rex->callBlock("list_dir", {{"session_id", session}, {"block_id", blockId},
+                                    {"args", QJsonObject{{"path", path}, {"limit", 1}}}},
+                       [open, failed, why](const QJsonObject &folder, const QJsonObject &error) {
+            if (!error.isEmpty() || folder.value("status").toString() != "ok")
+                return failed(why);
+            open("directory", folder.value("path"));
         });
     });
 }

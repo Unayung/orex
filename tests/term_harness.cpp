@@ -413,6 +413,25 @@ int main(int argc, char **argv)
     check("Ctrl+Alt+drag sends no report", "");
     text = copied(item);
     expect("Ctrl+Alt+drag selects a rectangle", text == QStringLiteral("scro\nscro"), QStringLiteral("\"%1\"").arg(text));
+    // A path under the click opens in a pane that runs an agent, though the
+    // program takes the mouse. Anywhere else the click is still the program's.
+    item.feed("\x1b[4;1H\x1b[2K/tmp/shots/home.png and text");
+    frame(window); // a path is read from the screen as drawn
+    QString opened;
+    const auto onPath = QObject::connect(&item, &TerminalItem::pathClicked, [&opened](const QString &path) { opened = path; });
+    clicks(window, cellCenter(5, 3), 1);
+    check("a click on a path is the program's", "\x1b[<0;6;4M\x1b[<0;6;4m");
+    expect("and opens nothing", opened.isEmpty(), opened);
+    item.setPathClicks(true);
+    clicks(window, cellCenter(5, 3), 1);
+    check("in an agent's pane it sends no report", "");
+    expect("and opens the path", opened == QStringLiteral("/tmp/shots/home.png"), opened);
+    opened.clear();
+    clicks(window, cellCenter(22, 3), 1);
+    check("off the path the agent gets the click", "\x1b[<0;23;4M\x1b[<0;23;4m");
+    expect("which opens nothing", opened.isEmpty(), opened);
+    item.setPathClicks(false);
+    QObject::disconnect(onPath);
     item.feed("\x1b[?1006l\x1b[?1000l");
 
     item.feed("\x1b[?1049h");
