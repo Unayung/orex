@@ -1,6 +1,6 @@
 pkgname=orex
 pkgver=0.2.0
-pkgrel=2
+pkgrel=3
 pkgdesc='A Rex client for Omarchy: every session, tab, and split of a Rex server in one window'
 arch=('x86_64' 'aarch64')
 license=('MIT')

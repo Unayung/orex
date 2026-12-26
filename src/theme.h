@@ -46,7 +46,8 @@ public:
     // there's no Omarchy theme, so Rex keeps its built-in colors.
     QJsonObject terminalTheme() const;
 
-    // The `key = "#rrggbb"` lines of a colors.toml.
+    // The `key = "#rrggbb"` lines of a colors.toml, with color0 to color15 filled
+    // in from the named colors.
     static QHash<QString, QString> readColors(const QString &path);
 
 signals:

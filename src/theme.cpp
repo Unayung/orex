@@ -73,6 +73,17 @@ QHash<QString, QString> Theme::readColors(const QString &path) {
         const auto match = it.next();
         colors.insert(match.captured(1), match.captured(2).toLower());
     }
+    // Omarchy's themes name their colors; number them for the terminal the way
+    // its own terminal templates do. A theme that numbers them itself wins.
+    static const char *const names[16] = {
+        "background", "red", "green", "yellow", "blue", "magenta", "cyan", "foreground",
+        "muted", "bright_red", "bright_green", "bright_yellow", "bright_blue", "bright_magenta",
+        "bright_cyan", "bright_foreground"};
+    for (int i = 0; i < 16; ++i) {
+        const QString key = QStringLiteral("color%1").arg(i), name = QString::fromLatin1(names[i]);
+        if (!colors.contains(key) && colors.contains(name))
+            colors.insert(key, colors.value(name));
+    }
     return colors;
 }
 
