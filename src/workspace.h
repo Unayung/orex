@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QPoint>
 #include <optional>
@@ -507,9 +508,13 @@ private:
     bool m_boldIsBright = false;
     QString m_newSessionFolder;
     QString m_pendingFolder;  // waits for this machine's session list
-    // Panes another client, such as the Mac app, took from orex: they have
-    // its size and colors until you use orex again (see eventFilter).
+    // Panes another client has, such as the Mac app or orex on another
+    // computer: they have its size until you use this orex (see eventFilter).
     QSet<QString> m_lent;
+    void takeBack();     // claims the visible ones
+    bool inUse() const;  // whether someone used this orex just now
+    QElapsedTimer m_lastUse, m_lastMove;
+    QPointF m_movedFrom;
     bool eventFilter(QObject *watched, QEvent *event) override;
     bool m_localListed = false;
     void applyLook();  // the cursor and bold settings, to every pane

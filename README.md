@@ -43,9 +43,12 @@ in without asking for a password. A host's ⋯ menu, or Settings › Remote
 hosts, can disconnect it, as when that machine is asleep; orex stops trying to
 reach it until you connect it again, also after a restart.
 
-When orex shows a pane, it becomes the pane's owner, so the pane takes the size of
-orex's window. The Mac app's view of that pane is resized until orex closes and gives
-it back.
+A pane has one size, that of the app you're using it in. orex takes the panes it
+shows when you type, click, scroll or move the pointer in it, and gives them back
+when it closes. So orex can stay open on one computer, on any session, while you
+use the same session from orex on another or from the Mac app; the one nobody is
+using leaves the panes alone. A pane keeps its size while a mouse button is held
+on it, so a selection isn't cut short.
 
 If the connection drops, such as when the network goes away or a laptop sleeps
 for a moment, orex keeps the panes on screen and picks up where it left off

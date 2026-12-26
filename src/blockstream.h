@@ -31,12 +31,15 @@ public:
                 TerminalItem *terminal, QObject *parent = nullptr);
 
     // The session must already be attached with session.attach.
-    void start();
+    // `take` says someone is using this orex, so it takes the block. Otherwise
+    // it only gets a block nobody has, and one in use elsewhere stays there.
+    void start(bool take = false);
     void stop();
-    // Becomes the block's owner again, so the pty takes this pane's size and
-    // colors. The Mac app takes blocks back while you use it, so orex claims
-    // them when you come back to orex.
-    void claim();
+    // Becomes the block's owner, so the pty takes this pane's size and colors.
+    // The Mac app and orex on another computer take blocks while you use them
+    // there, so orex claims them when you come back to it. Without `take` it
+    // only waits in line, for when the owner gives the block up.
+    void claim(bool take = true);
     // Asks Rex to give the pty these default colors, as set_theme arguments.
     // Rex applies them while this client owns the block.
     void setTheme(const QJsonObject &theme);
@@ -74,9 +77,6 @@ public:
     // Whether the stream ended for good, rather than dropped and resumed, so
     // the pane shows nothing new until start() runs again.
     bool hasEnded() const { return m_ended; }
-
-    // How this client claims the pty's size: "take" or "request".
-    static QString ownershipMode();
 
 signals:
     void childExited(int exitCode);

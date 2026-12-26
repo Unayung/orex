@@ -1494,6 +1494,7 @@ void TerminalItem::focusOutEvent(QFocusEvent *event)
 
 void TerminalItem::mousePressEvent(QMouseEvent *event)
 {
+    m_mouseHeld = true;
     forceActiveFocus(Qt::MouseFocusReason);
     event->accept();
     const QPointF pos = event->position();
@@ -1611,6 +1612,7 @@ void TerminalItem::startDrag(QPointF pos)
     auto *drag = new QDrag(this);
     drag->setMimeData(mime);
     drag->exec(Qt::CopyAction);
+    m_mouseHeld = false;
     // The button came up wherever the drag ended, so finish the press here:
     // for the program that had it, or for the selection it began.
     if (d->pressReported) {
@@ -1623,9 +1625,17 @@ void TerminalItem::startDrag(QPointF pos)
     }
 }
 
+// The button's release goes elsewhere, such as to a drag and drop.
+void TerminalItem::mouseUngrabEvent()
+{
+    m_mouseHeld = false;
+    QQuickPaintedItem::mouseUngrabEvent();
+}
+
 void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
 {
     event->accept();
+    m_mouseHeld = event->buttons() != Qt::NoButton;
     m_dragItems.clear();
     m_dragUrls.clear();
     if (d->barDrag) {

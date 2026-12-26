@@ -231,7 +231,7 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
             });
             for (const Pane &pane : std::as_const(m_panes))
                 if (pane.stream && pane.stream->hasEnded())
-                    pane.stream->start();
+                    pane.stream->start(inUse());
         }
         // Session-wide events keep the session list current; block output
         // comes over data connections instead, so block events aren't needed.
@@ -969,17 +969,18 @@ Workspace::Host *Workspace::hostOf(const QString &sessionId) const {
 
 void Workspace::setPaneArea(QQuickItem *area) {
     m_area = area;
-    // Coming back to orex from the Mac app takes the visible panes back, so
-    // they fit this window again. When the Mac is another computer, orex's
-    // window never stops being active, so using orex counts too.
+    // Coming back to orex takes the visible panes back, so they fit this
+    // window again. The window alone doesn't tell: one left open on another
+    // computer never stops being active, so using orex is what counts.
     if (QQuickWindow *window = area->window()) {
         window->installEventFilter(this);
         connect(window, &QWindow::activeChanged, this, [this, window] {
             if (!window->isActive())
                 return;
-            for (const Pane &pane : std::as_const(m_panes))
-                if (pane.stream && pane.terminal && pane.terminal->isVisible())
-                    pane.stream->claim();
+            m_lastUse.start();
+            // The click that activates the window may start a selection.
+            // Its press comes right after, and then the release takes them.
+            QTimer::singleShot(50, this, &Workspace::takeBack);
         });
     }
     connect(area, &QQuickItem::widthChanged, this, &Workspace::layoutPanes);
@@ -987,15 +988,55 @@ void Workspace::setPaneArea(QQuickItem *area) {
     layoutPanes();
 }
 
-bool Workspace::eventFilter(QObject *watched, QEvent *event) {
-    const auto type = event->type();
-    if (!m_lent.isEmpty() &&
-        (type == QEvent::KeyPress || type == QEvent::MouseButtonPress || type == QEvent::Wheel)) {
-        for (const QString &blockId : std::exchange(m_lent, {})) {
-            const Pane pane = m_panes.value(blockId);
-            if (pane.stream && pane.terminal && pane.terminal->isVisible())
-                pane.stream->claim();
+bool Workspace::inUse() const {
+    // Long enough for what a key or click set off, such as opening a session
+    // on a slow connection, to come back from the server.
+    return m_lastUse.isValid() && m_lastUse.elapsed() < 5000;
+}
+
+void Workspace::takeBack() {
+    // Not while a mouse button is down: the resize would end a selection
+    // being dragged. The release comes here again.
+    if (m_lent.isEmpty() || QGuiApplication::mouseButtons() != Qt::NoButton)
+        return;
+    for (const QString &blockId : m_lent.values()) {
+        const Pane pane = m_panes.value(blockId);
+        if (pane.stream && pane.terminal && pane.terminal->isVisible()) {
+            m_lent.remove(blockId);
+            pane.stream->claim();
         }
+    }
+}
+
+bool Workspace::eventFilter(QObject *watched, QEvent *event) {
+    bool used = false;
+    switch (event->type()) {
+    case QEvent::KeyPress:
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::Wheel:
+    case QEvent::TouchBegin:
+    case QEvent::Drop:
+        used = true;
+        break;
+    case QEvent::MouseMove: {
+        // Taking panes back as the pointer comes in gives them their size
+        // before a click. A mouse on a desk that trembles isn't use.
+        const QPointF at = static_cast<QMouseEvent *>(event)->globalPosition();
+        if (!m_lastMove.isValid() || m_lastMove.elapsed() > 1000)
+            m_movedFrom = at;
+        m_lastMove.start();
+        used = (at - m_movedFrom).manhattanLength() >= 8;
+        break;
+    }
+    default:
+        break;
+    }
+    if (used) {
+        m_lastUse.start();
+        // After the event itself, so a release reaches the program first.
+        if (!m_lent.isEmpty())
+            QTimer::singleShot(0, this, &Workspace::takeBack);
     }
     return QObject::eventFilter(watched, event);
 }
@@ -1366,6 +1407,16 @@ void Workspace::applyView(const QJsonObject &view) {
         return;
     m_revision = revision;
     m_view = view;
+    // Owners may have changed before this view, or while disconnected, with
+    // no event to say so.
+    m_lent.clear();
+    for (const QJsonValue &w : view.value("windows").toArray())
+        for (const QJsonValue &layer : w.toObject().value("layers").toArray())
+            for (const QJsonValue &b : layer.toObject().value("blocks").toArray()) {
+                const QString owner = b.toObject().value("owner").toString();
+                if (!owner.isEmpty() && owner != m_rex->clientId())
+                    m_lent.insert(b.toObject().value("block_id").toString());
+            }
     // An empty session says so in the middle of the window, with a New Tab button.
     emit viewChanged();
     layoutPanes();
@@ -1477,11 +1528,18 @@ void Workspace::layoutPanes() {
         emit framesChanged();
     }
 
-    for (Pane &pane : m_panes) {
-        if (pane.terminal)
-            pane.terminal->setVisible(false);
-        if (pane.border)
-            pane.border->setVisible(false);
+    // Only panes that go off screen: hiding one, even for a moment, takes the
+    // mouse from it, which would end a selection being dragged there.
+    QSet<QString> shown;
+    for (const Place &place : std::as_const(places))
+        shown.insert(place.blockId);
+    for (auto it = m_panes.begin(); it != m_panes.end(); ++it) {
+        if (shown.contains(it.key()))
+            continue;
+        if (it->terminal)
+            it->terminal->setVisible(false);
+        if (it->border)
+            it->border->setVisible(false);
     }
 
     QVariantList slotList;
@@ -1536,7 +1594,9 @@ void Workspace::layoutPanes() {
                                        !activeWindowObject().value("zoomed_block_id").toString().isEmpty());
             });
             connect(pane.terminal, &TerminalItem::pointerEntered, this, [this, terminal = pane.terminal] {
-                if (m_focusFollowsMouse && terminal && !terminal->hasActiveFocus() && m_area && m_area->window() &&
+                // Panes also move under a resting pointer, when another
+                // computer showing this session changes the layout.
+                if (m_focusFollowsMouse && inUse() && terminal && !terminal->hasActiveFocus() && m_area && m_area->window() &&
                     m_area->window()->isActive() && QGuiApplication::mouseButtons() == Qt::NoButton)
                     terminal->forceActiveFocus(Qt::MouseFocusReason);
             });
@@ -1584,10 +1644,9 @@ void Workspace::layoutPanes() {
                     m_rex->call("session.focus_block", {{"session_id", m_sessionId}, {"block_id", blockId}});
                 // Only a click or key in orex counts. Focus also moves when a
                 // layout change from another client arrives, and claiming then
-                // would pull the pane away from the Mac app you're using.
-                if (focused && m_panes.value(blockId).stream && m_area && m_area->window() &&
-                    m_area->window()->isActive())
-                    m_panes.value(blockId).stream->claim();
+                // would pull the pane away from the app you're using.
+                if (focused && inUse())
+                    takeBack();
             });
         }
         if (!pane.terminal)
@@ -1626,7 +1685,7 @@ void Workspace::layoutPanes() {
         // size this pane really has.
         if (!pane.started) {
             pane.started = true;
-            pane.stream->start();
+            pane.stream->start(inUse());
         }
     }
 

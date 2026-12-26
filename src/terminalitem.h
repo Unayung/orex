@@ -78,6 +78,8 @@ public:
     // Whether the program has the mouse, as Claude Code does, so that a click
     // is orex's only with Shift.
     bool programTakesMouse() const;
+    // Whether a mouse button that went down on this pane is still down.
+    bool mouseHeld() const { return m_mouseHeld; }
     static constexpr char kItemsMime[] = "application/x-orex-rex-items";
 
 signals:
@@ -121,6 +123,7 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseUngrabEvent() override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void hoverMoveEvent(QHoverEvent *event) override;
     void hoverEnterEvent(QHoverEvent *event) override;
@@ -133,6 +136,7 @@ private:
     void startDrag(QPointF pos);
     bool m_copyOnSelect = true;
     bool m_dragSource = false;
+    bool m_mouseHeld = false;
     QByteArray m_dragItems;  // the offer for the press in progress
     QList<QUrl> m_dragUrls;
     QPointF m_pressPos;

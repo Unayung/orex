@@ -44,14 +44,7 @@ BlockStream::BlockStream(RexClient *rex, const QString &sessionId, const QString
     connect(&m_uploadTick, &QTimer::timeout, this, &BlockStream::uploadsChanged);
 }
 
-QString BlockStream::ownershipMode() {
-    // The machine you sit at decides the size: orex takes the pty when it
-    // attaches, and stop() gives it back so the Mac app can size it again.
-    // "request" would instead leave a block with the Mac app while it's there.
-    return QStringLiteral("take");
-}
-
-void BlockStream::start() {
+void BlockStream::start(bool take) {
     m_stopped = m_ended = false;
     m_handshaking = true;
     m_phase = Phase::Snapshot;
@@ -73,14 +66,14 @@ void BlockStream::start() {
         m_rex->openData(m_data, "/api/data", "rex.data.terminal.v1");
     });
 
-    claim();
+    claim(take);
 }
 
-void BlockStream::claim() {
+void BlockStream::claim(bool take) {
     m_rex->call("session.own_block",
                 {{"session_id", m_sessionId},
                  {"block_ids", QJsonArray{m_blockId}},
-                 {"mode", ownershipMode()}},
+                 {"mode", take ? "take" : "request"}},
                 [this](const QJsonObject &, const QJsonObject &) {
                     // Size and colors apply once we own the block, so send
                     // ours again: another client may have changed both.
@@ -263,6 +256,10 @@ void BlockStream::requestSize(int cols, int rows) {
 void BlockStream::sendSize() {
     if (m_pendingSize.isEmpty() || !m_terminal)
         return;
+    // A resize makes the program redraw, which would end a selection being
+    // dragged, so it waits for the mouse button.
+    if (m_terminal->mouseHeld())
+        return m_resizeTimer.start();
     // The cell's size goes along because a program that asks for the mouse in
     // pixels (mode 1016), as Claude Code does, turns them back into cells with
     // the pty's. Without it that's another client's or a default, and a
