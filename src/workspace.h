@@ -113,6 +113,17 @@ class Workspace : public QObject {
     // code data URL); request (device_id, name, code) while a device waits
     // for an answer; paired (its name) once allowed; or problem.
     Q_PROPERTY(QVariantMap pairing READ pairing NOTIFY pairingChanged)
+    // The overview: the sessions pinned to it, from any host, each on a card
+    // with a live picture of one of its panes. It covers the panes while on.
+    Q_PROPERTY(bool overview READ overview WRITE setOverview NOTIFY overviewChanged)
+    // The pinned sessions' IDs, in the order they were pinned. Remembered.
+    Q_PROPERTY(QStringList pinned READ pinned NOTIFY pinnedChanged)
+    // What each pinned session's card shows, by session ID: label, host_label,
+    // status (its most urgent pane's), panes (block_id, title, icon, status,
+    // msg), front (the pane its active tab has in front), away (its machine
+    // is out of reach just now), and problem, set when the session can't be
+    // shown. Kept up only while the overview is on.
+    Q_PROPERTY(QVariantMap overviewCards READ overviewCards NOTIFY overviewCardsChanged)
     Q_PROPERTY(QVariantList remoteHosts READ remoteHosts NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList mutedSessions READ mutedSessions NOTIFY sessionsChanged)
 
@@ -192,6 +203,15 @@ public:
     Q_INVOKABLE void setHostConnected(const QString &hostKey, bool connected);
     QVariantList remoteHosts() const;
     QVariantList mutedSessions() const;
+    bool overview() const { return m_overview; }
+    void setOverview(bool on);
+    QStringList pinned() const { return m_pinned; }
+    QVariantMap overviewCards() const { return m_overviewCards; }
+    // Pins a session to the overview, or takes it off.
+    Q_INVOKABLE void togglePinned(const QString &sessionId);
+    // Connects an overview card's terminal to a pane, to show it and type in
+    // it. The pane keeps its size and colors, for wherever it's in use.
+    Q_INVOKABLE void watchPane(QQuickItem *terminal, const QString &sessionId, const QString &blockId);
     // Removes a host from this machine's host list, as `rex hosts remove`.
     Q_INVOKABLE void removeRemoteHost(const QString &hostKey);
     // Unmutes by the key mutedSessions gives, for sessions not listed now.
@@ -310,6 +330,9 @@ signals:
     void closedForUndo(const QString &message);
     void shortcutsChanged();
     void pairingChanged();
+    void overviewChanged();
+    void pinnedChanged();
+    void overviewCardsChanged();
 
 private:
     struct Host {
@@ -326,6 +349,7 @@ private:
         // This server's own host list (hosts.list), by ID: what a block's
         // "host" names when the block runs on another machine.
         QHash<QString, QJsonObject> peers;
+        bool listed = false;  // its sessions have been read since it connected
     };
 
     struct Pane {
@@ -375,9 +399,9 @@ private:
     // Whether a block runs on this machine, so it shares its files and its
     // localhost: its host_id is the local server's.
     bool runsHere(const Host *host, const QString &sessionId, const QString &blockId) const;
-    // Files and folders dropped (or an image pasted) on a pane of the
-    // session on screen: handed to its block, as much as it takes.
-    void dropFiles(const QString &blockId, const QStringList &paths, QPoint cell);
+    // Files and folders dropped (or an image pasted) on a pane or an
+    // overview card: handed to its block, as much as it takes.
+    void dropFiles(BlockStream *stream, const Host *host, const QString &sessionId, const QStringList &paths, QPoint cell);
     // Asks a drag source what's under a press, for its pane to drag out.
     void offerDrag(const QString &blockId, QPoint cell);
     // Items dragged out of one pane, dropped on another.
@@ -386,6 +410,24 @@ private:
     void setSessions(Host *host, const QJsonArray &sessions);
     void rebuildSessions();
     void pickSession(Host *host);
+    // selectSession for when nobody asked, as after a reconnect: it leaves
+    // the overview up.
+    void showSession(QString sessionId);
+    void rebuildOverview();
+    // Lets go of a session the overview attached to, unless it's on screen.
+    void detachPinned(const QString &sessionId);
+    bool m_overview = false;
+    QStringList m_pinned;
+    // Each pinned session's label, host, and host_label as last seen, for
+    // its card while its machine is away.
+    QVariantMap m_pinnedNames;
+    QVariantMap m_overviewCards;
+    QList<QPointer<BlockStream>> m_watches;
+    // The pane being typed into on an overview card, if any.
+    QString cardInUse() const;
+    // Whether you can see a pane now: in its tab or on an overview card, in
+    // an orex that's the active window.
+    bool onScreen(const QString &blockId) const;
     Host *hostOf(const QString &sessionId) const;
     // The host with that key, or the first one.
     Host *hostByKey(const QString &key) const;
@@ -464,6 +506,7 @@ private:
     // Opens a file a pane's program printed the path of: in a new pane beside
     // it, or fetched and opened with the desktop's app.
     void openPath(const QString &blockId, const QString &path, bool inApp);
+    void openInApp(BlockStream *stream, const QString &path);
     // Shows a status for a few seconds, for errors of single actions.
     void flashStatus(const QString &status);
 

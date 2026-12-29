@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Orex
 
 ApplicationWindow {
     id: window
@@ -55,6 +56,7 @@ ApplicationWindow {
         if (id === "palette") picker.show("actions")
         else if (id === "session.switch") picker.show("sessions")
         else if (id === "activity") picker.show("activity")
+        else if (id === "overview") backend.overview = !backend.overview
         else if (id === "forward.close") picker.show("forwards")
         else if (id === "help") help.open()
         else if (id === "sidebar.toggle") sidebar.open = !sidebar.open
@@ -72,7 +74,7 @@ ApplicationWindow {
         else if (id === "undo.close") { undoToast.shown = false; backend.undoClose() }
         else if (id === "tab.rename") rename.ask(id, qsTr("Rename Tab"), backend.windows.find(w => w.window_id === backend.activeWindow)?.label ?? "")
         else if (id === "session.rename") rename.ask(id, qsTr("Rename Session"), backend.sessions.find(s => s.session_id === backend.currentSession)?.label ?? "")
-        else backend.perform(id)
+        else if (!backend.overview || !overview.run(id)) backend.perform(id)
     }
 
     // One shortcut per action that has one, so the help, the palette, and
@@ -220,6 +222,14 @@ ApplicationWindow {
                     tip: qsTr("Hide sidebar") + "  (Ctrl+Shift+B)"
                     onClicked: sidebar.open = false
                 }
+                IconButton {
+                    anchors.right: hideButton.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    glyph: "grid"
+                    checked: backend.overview
+                    tip: qsTr("Overview of pinned sessions") + "  (Ctrl+Shift+G)"
+                    onClicked: backend.overview = !backend.overview
+                }
             }
 
             // Rex's sidebar: each host, its sessions as headings, and each
@@ -325,6 +335,14 @@ ApplicationWindow {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 7; height: 7; radius: 3.5
                                 color: row.statusColor
+                            }
+                            Image {
+                                visible: !row.isGroup && backend.pinned.includes(row.modelData.session_id)
+                                anchors.verticalCenter: parent.verticalCenter
+                                source: "qrc:/icons/ui/pin.svg"
+                                width: 12; height: 12
+                                sourceSize: Qt.size(24, 24)
+                                opacity: 0.75
                             }
                             IconButton {
                                 visible: !row.isGroup
@@ -695,6 +713,12 @@ ApplicationWindow {
                         tip: qsTr("Show sidebar") + "  (Ctrl+Shift+B)"
                         onClicked: sidebar.open = true
                     }
+                    IconButton {
+                        glyph: "grid"
+                        checked: backend.overview
+                        tip: qsTr("Overview of pinned sessions") + "  (Ctrl+Shift+G)"
+                        onClicked: backend.overview = !backend.overview
+                    }
 
                     // With the list hidden: the session on screen and its machine,
                     // a button that switches sessions, as in Rex.
@@ -952,6 +976,7 @@ ApplicationWindow {
                 Item {
                     id: paneArea
                     objectName: "paneArea"
+                    visible: !backend.overview
                     anchors.fill: parent
                     anchors.margins: window.gutter
                     anchors.topMargin: topBar.visible ? 0 : window.gutter
@@ -1582,8 +1607,233 @@ ApplicationWindow {
                     }
                 }
 
+                // The overview: every pinned session, from any host, on a card
+                // with one of its panes, live, to type in. The panes keep the
+                // size they have where they're in use.
+                FocusScope {
+                    id: overview
+                    anchors.fill: paneArea
+                    visible: backend.overview
+                    readonly property int count: backend.pinned.length
+                    // As many columns as make the cards largest.
+                    readonly property int columns: {
+                        let best = 1, size = 0
+                        for (let c = 1; c <= count; ++c) {
+                            const s = Math.min(width / c / 1.6, height / Math.ceil(count / c))
+                            if (s > size) { size = s; best = c }
+                        }
+                        return best
+                    }
+                    readonly property int rows: Math.max(1, Math.ceil(count / columns))
+                    // The card being typed in, or that the arrow keys are on.
+                    property int current: -1
+                    // On no card at first, so that Esc closes a quick look
+                    // rather than interrupt an agent.
+                    onVisibleChanged: if (visible) { current = -1; idle.forceActiveFocus() }
+                    function step(d) { if (count > 0) current = current < 0 ? 0 : Math.max(0, Math.min(count - 1, current + d)) }
+                    // The pane keys, on cards. Returns whether it was one.
+                    function run(id) {
+                        const steps = { "pane.focus.left": -1, "pane.focus.right": 1, "pane.focus.up": -columns, "pane.focus.down": columns,
+                                        "pane.focus_previous": -1, "pane.focus_next": 1 }
+                        if (id === "pane.zoom" && current >= 0) cards.itemAt(current)?.open()
+                        else if (id in steps && count > 0) { step(steps[id]); cards.itemAt(current)?.type() }
+                        else return false
+                        return true
+                    }
+                    Item { id: idle; focus: true }
+                    Keys.onLeftPressed: step(-1)
+                    Keys.onRightPressed: step(1)
+                    Keys.onUpPressed: step(-columns)
+                    Keys.onDownPressed: step(columns)
+                    Keys.onReturnPressed: cards.itemAt(current)?.type()
+                    Keys.onEnterPressed: cards.itemAt(current)?.type()
+                    Keys.onEscapePressed: backend.overview = false
+
+                    Repeater {
+                        id: cards
+                        model: backend.pinned
+                        delegate: Rectangle {
+                            id: card
+                            required property string modelData
+                            required property int index
+                            readonly property var info: backend.overviewCards[modelData] ?? ({})
+                            readonly property var panes: info.panes ?? []
+                            // The pane picked on this card, while it's there;
+                            // else the one the session has in front.
+                            property string picked: ""
+                            readonly property string shown: panes.some(p => p.block_id === picked) ? picked : info.front ?? ""
+                            readonly property string msg: panes.find(p => p.block_id === shown)?.msg ?? ""
+                            readonly property int line: Math.floor(index / overview.columns)
+                            // A last row with fewer cards shares its width among them.
+                            readonly property int inLine: Math.min(overview.columns, overview.count - line * overview.columns)
+                            readonly property real slotWidth: (overview.width + window.gutter) / inLine
+                            readonly property real slotHeight: (overview.height + window.gutter) / overview.rows
+                            property bool ready: false
+
+                            function colorOf(status) {
+                                return status === "blocked" || status === "error" ? theme.red
+                                     : status === "done" ? theme.green : Material.accent
+                            }
+                            function reports(status) { return (status ?? "").length > 0 && status !== "idle" }
+                            function open() { if (shown.length > 0) backend.focusPane(modelData, shown) }
+                            function type() { (shown.length > 0 ? picture : idle).forceActiveFocus() }
+                            function watch() { if (ready) backend.watchPane(picture, modelData, shown) }
+                            onShownChanged: watch()
+                            Component.onCompleted: { ready = true; watch() }
+
+                            x: Math.round((index - line * overview.columns) * slotWidth)
+                            y: Math.round(line * slotHeight)
+                            width: Math.round(slotWidth) - window.gutter
+                            height: Math.round(slotHeight) - window.gutter
+                            radius: 10
+                            color: theme.background
+                            border.width: reports(info.status) || overview.current === index ? 2 : 1
+                            border.color: overview.current === index ? theme.foreground
+                                        : reports(info.status) ? colorOf(info.status)
+                                        : cardHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.35) : window.hairline
+
+                            HoverHandler { id: cardHover }
+                            TapHandler { onTapped: { overview.current = card.index; card.type() } }
+
+                            // The session, its machine, and what its program says.
+                            RowLayout {
+                                id: cardTitle
+                                x: 12
+                                width: parent.width - 18
+                                height: 34
+                                spacing: 8
+                                Label {
+                                    Layout.maximumWidth: cardTitle.width * 0.5
+                                    elide: Text.ElideRight
+                                    text: card.info.label ?? ""
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                }
+                                Label { text: card.info.host_label ?? ""; font.pixelSize: 12; opacity: 0.55 }
+                                Label {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: card.info.away ? qsTr("Reconnecting…") : card.msg
+                                    font.pixelSize: 12
+                                    color: card.info.away ? theme.foreground : card.colorOf(card.info.status)
+                                }
+                                IconButton {
+                                    visible: card.shown.length > 0
+                                    focusPolicy: Qt.NoFocus
+                                    glyph: "zoom"
+                                    tip: qsTr("Go to This Pane")
+                                    onClicked: card.open()
+                                }
+                                IconButton {
+                                    focusPolicy: Qt.NoFocus
+                                    glyph: "close"
+                                    tip: qsTr("Unpin from Overview")
+                                    onClicked: backend.togglePinned(card.modelData)
+                                }
+                            }
+
+                            // Its panes, from every tab: click one to see it here.
+                            ListView {
+                                id: chips
+                                anchors.top: cardTitle.bottom
+                                x: 8
+                                width: parent.width - 16
+                                height: count > 0 ? 24 : 0
+                                orientation: ListView.Horizontal
+                                spacing: 4
+                                clip: true
+                                boundsBehavior: Flickable.StopAtBounds
+                                model: card.panes
+                                delegate: Rectangle {
+                                    id: paneChip
+                                    required property var modelData
+                                    readonly property bool lit: modelData.block_id === card.shown
+                                    width: chipRow.implicitWidth + 16
+                                    height: 24
+                                    radius: 8
+                                    color: lit && card.panes.length > 1 ? Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.2)
+                                         : paneChipHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.08) : "transparent"
+                                    Row {
+                                        id: chipRow
+                                        x: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 6
+                                        Rectangle {
+                                            visible: card.reports(paneChip.modelData.status)
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 7; height: 7; radius: 3.5
+                                            color: card.colorOf(paneChip.modelData.status)
+                                        }
+                                        Image {
+                                            visible: paneChip.modelData.icon.length > 0
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            source: paneChip.modelData.icon
+                                            width: 14; height: 14
+                                            sourceSize: Qt.size(28, 28)
+                                        }
+                                        Label {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Math.min(implicitWidth, card.panes.length > 1 ? 150 : card.width - 70)
+                                            elide: Text.ElideRight
+                                            text: paneChip.modelData.title
+                                            font.pixelSize: 12
+                                            opacity: paneChip.lit ? 1 : 0.6
+                                        }
+                                    }
+                                    HoverHandler { id: paneChipHover; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler {
+                                        gesturePolicy: TapHandler.ReleaseWithinBounds  // the card's own tap stays out of it
+                                        onTapped: card.picked = paneChip.modelData.block_id
+                                    }
+                                }
+                            }
+
+                            TerminalItem {
+                                id: picture
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                anchors.topMargin: cardTitle.height + chips.height + 6
+                                visible: card.shown.length > 0
+                                preview: true
+                                // The card stays on the pane you type in, even
+                                // if the session's tab changes elsewhere.
+                                onActiveFocusChanged: if (activeFocus) { overview.current = card.index; card.picked = card.shown }
+                                opacity: card.info.away ? 0.35 : 1
+                                fontSize: backend.fontSize
+                            }
+                            Label {
+                                anchors.centerIn: parent
+                                width: parent.width - 32
+                                visible: card.shown.length === 0
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                text: card.info.problem ?? ""
+                                opacity: 0.6
+                            }
+                        }
+                    }
+
+                    Column {
+                        anchors.centerIn: parent
+                        visible: overview.count === 0
+                        spacing: 14
+                        Label {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: qsTr("No pinned sessions")
+                            font.pixelSize: 18
+                            opacity: 0.8
+                        }
+                        Label {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: qsTr("Right-click a session in the list and pick Pin to Overview.")
+                            opacity: 0.5
+                        }
+                    }
+                }
+
                 // Minimized floating layers, to bring them back.
                 Row {
+                    visible: !backend.overview
                     anchors.bottom: parent.bottom
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottomMargin: 10
@@ -1615,7 +1865,7 @@ ApplicationWindow {
                     z: 999
                     spacing: 14
                     readonly property bool noSession: backend.currentSession.length === 0
-                    visible: backend.status.length === 0 && (noSession || backend.windows.length === 0)
+                    visible: !backend.overview && backend.status.length === 0 && (noSession || backend.windows.length === 0)
                     Label {
                         anchors.horizontalCenter: parent.horizontalCenter
                         text: parent.noSession ? qsTr("No session open") : qsTr("This session has no tabs")
@@ -1681,6 +1931,8 @@ ApplicationWindow {
 
                 Label {
                     anchors.centerIn: parent
+                    // Clear of the overview's cards.
+                    anchors.verticalCenterOffset: backend.overview ? parent.height / 2 - height : 0
                     z: 1001
                     visible: backend.status.length > 0
                     text: backend.status
@@ -2034,6 +2286,12 @@ ApplicationWindow {
             text: listMenu.windowId ? qsTr("Rename Tab…") : qsTr("Rename Session…")
             onTriggered: rename.ask("", listMenu.windowId ? qsTr("Rename Tab") : qsTr("Rename Session"),
                                     listMenu.label, listMenu.sessionId, listMenu.windowId)
+        }
+        MenuItem {
+            visible: !listMenu.windowId
+            height: visible ? implicitHeight : 0
+            text: backend.pinned.includes(listMenu.sessionId) ? qsTr("Unpin from Overview") : qsTr("Pin to Overview")
+            onTriggered: backend.togglePinned(listMenu.sessionId)
         }
         MenuSeparator {}
         MenuItem {

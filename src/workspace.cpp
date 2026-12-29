@@ -136,6 +136,8 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     m_activityIdle = QSettings().value("activity/idle", false).toBool();
     m_scrollMessages = QSettings().value("activity/scrollMessages", true).toBool();
     m_keepEmpty = QSettings().value("sessions/keepEmpty", false).toBool();
+    m_pinned = QSettings().value("overview/pinned").toStringList();
+    m_pinnedNames = QSettings().value("overview/names").toMap();
     m_undoSecs = qBound(0, QSettings().value("undo/seconds", 60).toInt(), 600);
     const QVariantMap seen = QSettings().value("activity/seen").toMap();
     for (auto it = seen.cbegin(); it != seen.cend(); ++it)
@@ -162,6 +164,9 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
             if (pane.terminal)
                 pane.terminal->setSelectionColor(QColor(m_theme->surface()));
         }
+        for (const QPointer<BlockStream> &watch : std::as_const(m_watches))
+            if (watch)
+                watch->setTheme(m_theme->terminalTheme());
         for (auto it = m_panes.cbegin(); it != m_panes.cend(); ++it)
             styleBorder(it.key());
     });
@@ -215,6 +220,10 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
     });
     connect(host->rex, &RexClient::ready, this, [this, host, forget] {
         host->problem.clear();
+        if (host->rex->resumed() && m_overview)
+            for (const QString &id : std::as_const(m_pinned))
+                if (hostOf(id) == host)
+                    fetchSessionView(host, id);
         if (!host->rex->resumed()) {
             forget();
         } else if (host == m_host && !m_sessionId.isEmpty()) {
@@ -281,6 +290,8 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
 
 void Workspace::forgetHost(Host *host) {
     host->sessions.clear();
+    host->listed = false;
+    host->views.clear();  // read again on reconnect; tabs may have changed
     rebuildSessions();
     if (host != m_host)
         return;
@@ -321,7 +332,7 @@ void Workspace::setHostConnected(const QString &hostKey, bool connected) {
             m_wanted.clear();
             const QVariantList local = m_hosts.first()->sessions;
             if (!local.isEmpty())
-                selectSession(local.first().toMap().value("session_id").toString());
+                showSession(local.first().toMap().value("session_id").toString());
         }
     } else {
         host->problem = tr("Connecting…");
@@ -420,6 +431,7 @@ bool Workspace::drawable(const Host *host, const QJsonObject &block) const {
 }
 
 void Workspace::setSessions(Host *host, const QJsonArray &sessions) {
+    host->listed = true;
     host->sessions.clear();
     QSet<QString> ids;
     for (const QJsonValue &s : sessions) {
@@ -437,7 +449,7 @@ void Workspace::setSessions(Host *host, const QJsonArray &sessions) {
     // is selected as soon as it shows up.
     for (const QVariant &s : std::as_const(host->sessions))
         if (!m_wanted.isEmpty() && s.toMap().value("session_id").toString() == m_wanted)
-            return selectSession(m_wanted);
+            return showSession(m_wanted);
 }
 
 // Names people know programs by, for the titles Rex generates.
@@ -571,7 +583,7 @@ QString Workspace::statusOf(const QString &blockId) const {
 void Workspace::markSeen() {
     if (QGuiApplication::applicationState() != Qt::ApplicationActive)
         return;
-    const QString block = activeWindowObject().value("focused_block_id").toString();
+    const QString block = m_overview ? cardInUse() : activeWindowObject().value("focused_block_id").toString();
     const QString status = m_programStatus.value(block);
     if (block.isEmpty() || (status != "done" && status != "error"))
         return;
@@ -792,6 +804,198 @@ void Workspace::rebuildSessions() {
         m_sessions = list;
         emit sessionsChanged();
     }
+    rebuildOverview();
+}
+
+void Workspace::rebuildOverview() {
+    if (!m_overview)
+        return;
+    const auto rank = [](const QString &x) { return x == "blocked" || x == "error" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
+    QVariantMap cards;
+    for (const QString &id : std::as_const(m_pinned)) {
+        const Host *host = hostOf(id);
+        if (!host) {
+            QVariantMap card = m_pinnedNames.value(id).toMap();
+            for (const Host *h : std::as_const(m_hosts))
+                if (h->key == card.value("host").toString())
+                    host = h;
+            card.insert("problem", !host ? tr("Its machine isn't in the host list any more")
+                                 : host->paused ? tr("%1 is disconnected").arg(host->label)
+                                 : host->problem == tr("Connecting…") || (host->problem.isEmpty() && !host->listed) ? tr("Connecting…")
+                                 : !host->problem.isEmpty() ? tr("Can't reach %1, retrying…").arg(host->label)
+                                 : tr("This session was closed"));
+            cards.insert(id, card);
+            continue;
+        }
+        QVariantMap card{{"host", host->key}, {"host_label", host->label}};
+        for (const QVariant &s : host->sessions)
+            if (s.toMap().value("session_id").toString() == id)
+                card.insert("label", s.toMap().value("label"));
+        if (m_pinnedNames.value(id).toMap() != card) {
+            m_pinnedNames.insert(id, card);
+            QSettings().setValue("overview/names", m_pinnedNames);
+        }
+        const QJsonObject view = host->views.value(id);
+        QVariantList panes;
+        QString status, front;
+        for (const QJsonValue &w : view.value("windows").toArray()) {
+            const QJsonObject window = w.toObject();
+            const bool active = window.value("window_id") == view.value("active_window_id");
+            for (const QJsonValue &l : window.value("layers").toArray())
+                for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
+                    if (!drawable(host, b.toObject()))
+                        continue;
+                    const QString blockId = b.toObject().value("block_id").toString();
+                    if (front.isEmpty() || (active && blockId == window.value("focused_block_id").toString()))
+                        front = blockId;
+                    if (rank(statusOf(blockId)) > rank(status))
+                        status = statusOf(blockId);
+                    QString title = hasDefaultLabel(window) ? paneTitle(host, blockId) : window.value("label").toString();
+                    if (title.isEmpty())
+                        title = b.toObject().value("label").toString();
+                    panes.append(QVariantMap{{"block_id", blockId}, {"title", title},
+                                             {"icon", agentIcon(m_agents.value(blockId))}, {"status", statusOf(blockId)},
+                                             {"msg", m_programs.value(blockId).msg}});
+                }
+        }
+        card.insert("panes", panes);
+        card.insert("front", front);
+        // The connection dropped and may resume; until then the picture is old.
+        card.insert("away", !host->problem.isEmpty());
+        card.insert("status", status);
+        // Empty until its view is read, which takes a moment on a slow host.
+        if (panes.isEmpty())
+            card.insert("problem", view.isEmpty() ? tr("Connecting…") : tr("This session has no tabs"));
+        cards.insert(id, card);
+    }
+    if (cards == m_overviewCards)
+        return;
+    m_overviewCards = cards;
+    emit overviewCardsChanged();
+}
+
+void Workspace::setOverview(bool on) {
+    if (on == m_overview)
+        return;
+    m_overview = on;
+    if (on) {
+        rebuildOverview();
+        emit overviewChanged();
+        return;
+    }
+    // The panes show again before layoutPanes, which focuses one of them only
+    // while it's visible.
+    emit overviewChanged();
+    m_overviewCards.clear();
+    emit overviewCardsChanged();
+    for (const QString &id : std::as_const(m_pinned))
+        detachPinned(id);
+    layoutPanes();
+    markSeen();
+}
+
+void Workspace::detachPinned(const QString &sessionId) {
+    Host *host = hostOf(sessionId);
+    if (host && sessionId != m_sessionId)
+        host->rex->call("session.detach", {{"session_id", sessionId}});
+}
+
+void Workspace::togglePinned(const QString &sessionId) {
+    if (m_pinned.removeAll(sessionId)) {
+        m_pinnedNames.remove(sessionId);
+        detachPinned(sessionId);
+    } else {
+        m_pinned.append(sessionId);
+    }
+    QSettings().setValue("overview/pinned", m_pinned);
+    QSettings().setValue("overview/names", m_pinnedNames);
+    rebuildOverview();
+    emit pinnedChanged();
+}
+
+QString Workspace::cardInUse() const {
+    for (const QPointer<BlockStream> &watch : m_watches)
+        if (watch && static_cast<TerminalItem *>(watch->parent())->hasActiveFocus())
+            return watch->blockId();
+    return {};
+}
+
+bool Workspace::onScreen(const QString &blockId) const {
+    if (!m_area || !m_area->window() || !m_area->window()->isActive())
+        return false;
+    const Pane pane = m_panes.value(blockId);
+    return (pane.terminal && pane.terminal->isVisible()) ||
+           std::any_of(m_watches.cbegin(), m_watches.cend(),
+                       [&blockId](const auto &watch) { return watch && watch->blockId() == blockId; });
+}
+
+void Workspace::watchPane(QQuickItem *item, const QString &sessionId, const QString &blockId) {
+    auto *terminal = qobject_cast<TerminalItem *>(item);
+    if (!terminal)
+        return;
+    // Leaving the old pane tells its program that the focus went, and the
+    // new one's hears of it below, once its screen is here.
+    const bool typing = terminal->hasActiveFocus();
+    if (typing)
+        terminal->setFocus(false);
+    for (BlockStream *old : terminal->findChildren<BlockStream *>(Qt::FindDirectChildrenOnly)) {
+        QObject::disconnect(terminal, nullptr, old, nullptr);
+        old->finish();
+        m_watches.removeAll(old);
+    }
+    m_watches.removeIf([](const QPointer<BlockStream> &watch) { return !watch; });
+    Host *host = hostOf(sessionId);
+    if (!host || blockId.isEmpty())
+        return;
+    // The terminal's child, so it goes when QML drops the card.
+    auto *stream = new BlockStream(host->rex, sessionId, blockId, terminal, terminal);
+    stream->setWatching();
+    stream->setTheme(m_theme->terminalTheme());
+    m_watches.append(stream);
+    terminal->setSelectionColor(QColor(m_theme->surface()));
+    terminal->setProperty("copyOnSelect", m_copyOnSelect);
+    terminal->setLook(m_cursorThickness, m_roundCursor, m_boldIsBright);
+    if (typing)
+        connect(stream, &BlockStream::started, stream, [terminal] { terminal->forceActiveFocus(); }, Qt::SingleShotConnection);
+    // What a pane in a tab does with the mouse, files, and focus, short of
+    // changing the session: that's for its own tab.
+    connect(terminal, &TerminalItem::pointerEntered, stream, [this, terminal] {
+        // Only a pointer on the move: opening the overview puts a card under
+        // one at rest, and Esc would then go to its program.
+        if (m_focusFollowsMouse && m_lastMove.isValid() && m_lastMove.elapsed() < 300 && terminal->window()->isActive() &&
+            QGuiApplication::mouseButtons() == Qt::NoButton)
+            terminal->forceActiveFocus(Qt::MouseFocusReason);
+    });
+    connect(terminal, &QQuickItem::activeFocusChanged, stream, [this, blockId](bool focused) {
+        if (!focused)
+            return;
+        if (m_bells.remove(blockId))
+            rebuildSessions();
+        markSeen();
+    });
+    connect(terminal, &TerminalItem::clicked, stream, [this, blockId, stream](int column, int row, const QString &mods) {
+        m_clickedAt.insert(blockId, QDateTime::currentMSecsSinceEpoch());
+        stream->click(column, row, mods);
+    });
+    connect(terminal, &TerminalItem::pathClicked, stream, [this, stream](const QString &path) { openInApp(stream, path); });
+    connect(terminal, &TerminalItem::filesDropped, stream, [this, stream, sessionId](const QStringList &paths, QPoint cell) {
+        dropFiles(stream, hostOf(sessionId), sessionId, paths, cell);
+    });
+    connect(stream, &BlockStream::uploadFailed, this, &Workspace::flashStatus);
+    // A stream needs the session attached; attaching again changes nothing.
+    auto open = [rex = host->rex, sessionId, stream = QPointer<BlockStream>(stream)] {
+        rex->call("session.attach", {{"session_id", sessionId}}, [stream](const QJsonObject &, const QJsonObject &error) {
+            if (stream && error.isEmpty())
+                stream->start();
+        });
+    };
+    // 4000 is a pane that closed, which the next view shows. Anything else,
+    // such as a machine that went to sleep, may come back.
+    connect(stream, &BlockStream::ended, stream, [stream, open](const QString &reason) {
+        if (!reason.startsWith("4000"))
+            QTimer::singleShot(3000, stream, open);
+    });
+    open();
 }
 
 QVariantList Workspace::sessionChoices() const {
@@ -949,7 +1153,7 @@ void Workspace::pickSession(Host *host) {
         const QString id = map.value("session_id").toString();
         if ((m_wanted.isEmpty() && host->key == "local") || map.value("label").toString() == m_wanted ||
             (!m_wanted.isEmpty() && id.endsWith(m_wanted)))
-            return selectSession(id);
+            return showSession(id);
     }
     if (host->key == "local") {
         if (host->sessions.isEmpty())
@@ -1066,12 +1270,18 @@ QVariantList Workspace::windows() const {
 }
 
 void Workspace::selectSession(QString sessionId) {
+    showSession(sessionId);
+    setOverview(false);
+}
+
+void Workspace::showSession(QString sessionId) {
     // By value: callers pass m_wanted, which this clears below.
     Host *host = hostOf(sessionId);
     if (!host || sessionId == m_sessionId)
         return;
     closeAllPanes();
-    if (m_rex && !m_sessionId.isEmpty())
+    // The overview may be watching the session left; closing it detaches.
+    if (m_rex && !m_sessionId.isEmpty() && !(m_overview && m_pinned.contains(m_sessionId)))
         m_rex->call("session.detach", {{"session_id", m_sessionId}});
     m_host = host;
     m_rex = host->rex;
@@ -1107,7 +1317,7 @@ void Workspace::focusPane(const QString &sessionId, const QString &blockId) {
     if (sessionId == m_sessionId) {
         if (m_rex)
             m_rex->call("session.focus_block", {{"session_id", m_sessionId}, {"block_id", blockId}});
-        return;
+        return setOverview(false);
     }
     // Focusing needs the session attached, which selecting it starts.
     m_pendingFocus = blockId;
@@ -1206,6 +1416,7 @@ void Workspace::focusTab(const QString &sessionId, const QString &windowId) {
 }
 
 void Workspace::selectWindow(const QString &windowId) {
+    setOverview(false);
     if (!m_rex || m_sessionId.isEmpty() || windowId == activeWindow())
         return;
     m_rex->call("session.focus_window", {{"session_id", m_sessionId}, {"window_id", windowId}});
@@ -1273,7 +1484,7 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
                     next.append(s.toMap().value("session_id").toString());
             for (const QString &id : std::as_const(next))
                 if (id != closed && hostOf(id))
-                    return selectSession(id);
+                    return showSession(id);
             setStatus(tr("The session was closed."));
         }
     } else if (type == "session_event") {
@@ -1362,9 +1573,7 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
                     m_progress.insert(blockId, p.toVariantMap());
                 updatePaneSlot(blockId, "progress", m_progress.value(blockId));
             } else if (name == "bell") {
-                const Pane pane = m_panes.value(blockId);
-                const bool active = m_area && m_area->window() && m_area->window()->isActive();
-                if (!(active && pane.terminal && pane.terminal->isVisible())) {
+                if (!onScreen(blockId)) {
                     m_bells.insert(blockId);
                     rebuildSessions();
                     updatePaneSlot(blockId, "rang", true);
@@ -1606,7 +1815,7 @@ void Workspace::layoutPanes() {
                     stream->click(column, row, mods);
             });
             connect(pane.terminal, &TerminalItem::filesDropped, this, [this, blockId](const QStringList &paths, QPoint cell) {
-                dropFiles(blockId, paths, cell);
+                dropFiles(m_panes.value(blockId).stream, m_host, m_sessionId, paths, cell);
             });
             connect(pane.stream, &BlockStream::uploadsChanged, this, [this, blockId, stream = pane.stream] {
                 updatePaneSlot(blockId, "uploads", stream->uploads());
@@ -1951,9 +2160,7 @@ void Workspace::programStatusChanged(Host *host, const QString &blockId, const Q
 void Workspace::notify(Host *host, const QString &blockId, const QString &heading, const QString &body, bool urgent) {
     // Only when you aren't looking at that pane: orex isn't the active
     // window, or the pane isn't on screen.
-    const Pane pane = m_panes.value(blockId);
-    const bool active = m_area && m_area->window() && m_area->window()->isActive();
-    if (active && pane.terminal && pane.terminal->isVisible())
+    if (onScreen(blockId))
         return;
     QString sessionId, sessionLabel;
     for (auto it = host->views.cbegin(); it != host->views.cend(); ++it)
@@ -2058,6 +2265,8 @@ QVariantList Workspace::actions() const {
         {"palette", QT_TR_NOOP("Command Palette…"), "Ctrl+Shift+P"},
         {"session.switch", QT_TR_NOOP("Change Session…"), "Ctrl+Shift+K"},
         {"activity", QT_TR_NOOP("Agent Activity…"), "Ctrl+Shift+A"},
+        {"overview", QT_TR_NOOP("Overview of Pinned Sessions"), "Ctrl+Shift+G"},
+        {"session.pin", QT_TR_NOOP("Pin Session to Overview, or Unpin"), ""},
         {"session.new", QT_TR_NOOP("New Session"), "Ctrl+Shift+N"},
         {"session.next", QT_TR_NOOP("Next Session"), "Ctrl+Shift+Down"},
         {"session.previous", QT_TR_NOOP("Previous Session"), "Ctrl+Shift+Up"},
@@ -2173,6 +2382,7 @@ void Workspace::newSession(const QString &hostKey, const QString &label) {
     Host *host = hostByKey(hostKey);
     if (!host)
         return;
+    setOverview(false);
     auto create = [this, rex = host->rex, label](const QJsonObject &shell) {
         QJsonObject args{{"initial_windows", QJsonArray{QJsonObject{{"layout", shell}}}}};
         if (!label.isEmpty())
@@ -2207,6 +2417,7 @@ void Workspace::openFolder(const QString &dir) {
         m_pendingFolder = dir;
         return;
     }
+    setOverview(false);
     const QJsonObject shell{{"block", QJsonObject{{"flavor", "com.superlogical.terminal.shell"},
                                                   {"options", QJsonObject{{"cwd", dir}}}}}};
     auto failed = [this, dir](const QJsonObject &error) {
@@ -2233,6 +2444,7 @@ void Workspace::newTab(const QString &sessionId) {
     Host *host = hostOf(sessionId);
     if (!host)
         return;
+    setOverview(false);
     auto open = [this, host, sessionId](const QJsonObject &layout) {
         host->rex->call("session.new_window", {{"session_id", sessionId}, {"layout", layout}, {"focus", true}},
                         [this](const QJsonObject &, const QJsonObject &error) {
@@ -2375,6 +2587,16 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
     if (id == "focus.follows_mouse") {
         setFocusFollowsMouse(!m_focusFollowsMouse);
         flashStatus(m_focusFollowsMouse ? tr("Focus follows the mouse: on") : tr("Focus follows the mouse: off"));
+        return;
+    }
+    // The rest act on what's behind the overview, so show that first.
+    if (m_overview && id != "session.new" && id != "undo.close")
+        return setOverview(false);
+    if (id == "session.pin") {
+        if (!m_sessionId.isEmpty()) {
+            togglePinned(m_sessionId);
+            flashStatus(m_pinned.contains(m_sessionId) ? tr("Pinned to the overview") : tr("Unpinned from the overview"));
+        }
         return;
     }
     if (id == "session.mute") {
@@ -2943,15 +3165,15 @@ void Workspace::setUndoSeconds(int seconds) {
     emit settingsChanged();
 }
 
-void Workspace::dropFiles(const QString &blockId, const QStringList &paths, QPoint cell) {
-    BlockStream *stream = m_panes.value(blockId).stream;
-    if (!stream || !m_host)
+void Workspace::dropFiles(BlockStream *stream, const Host *host, const QString &sessionId, const QStringList &paths, QPoint cell) {
+    if (!stream || !host)
         return;
-    const QJsonObject info = blockInfo(m_host, m_sessionId, blockId);
+    const QString blockId = stream->blockId();
+    const QJsonObject info = blockInfo(host, sessionId, blockId);
     if (!info.contains("drop")) {
         // A server from before drops takes files the old way; a newer one
         // leaves drop out of a block that takes nothing.
-        if (m_host->rex->revision() < 52)
+        if (host->rex->revision() < 52)
             return stream->upload(paths);
         return flashStatus(tr("This pane doesn't take files"));
     }
@@ -2966,7 +3188,7 @@ void Workspace::dropFiles(const QString &blockId, const QStringList &paths, QPoi
                                : tr("This pane doesn't take files, such as %1").arg(QFileInfo(path).fileName()));
     }
     if (!accepted.isEmpty())
-        stream->drop(accepted, cell, runsHere(m_host, m_sessionId, blockId));
+        stream->drop(accepted, cell, runsHere(host, sessionId, blockId));
 }
 
 // What another pane makes of a machine: two blocks are on one machine when
@@ -3021,6 +3243,17 @@ void Workspace::dropItems(const QString &blockId, const QByteArray &json, QPoint
     stream->dropItems(from, items, cell, offer.value("machine").toString() == machineOf(info, m_host->key));
 }
 
+void Workspace::openInApp(BlockStream *stream, const QString &path) {
+    const QString name = QFileInfo(path).fileName();
+    flashStatus(tr("Opening %1…").arg(name));
+    // Fetched from the pane's machine, so a path on m5 works too.
+    stream->download(path, [this, name](const QString &file, const QString &error) {
+        if (!error.isEmpty())
+            return flashStatus(tr("Couldn't open %1: %2").arg(name, error));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(file));
+    });
+}
+
 void Workspace::openPath(const QString &blockId, const QString &path, bool inApp) {
     BlockStream *stream = m_panes.value(blockId).stream;
     if (!stream || !m_host)
@@ -3031,16 +3264,8 @@ void Workspace::openPath(const QString &blockId, const QString &path, bool inApp
     auto failed = [this, name](const QString &why) { flashStatus(tr("Couldn't open %1: %2").arg(name, why)); };
     // The server opens only its own machine's files beside a pane, so a pane
     // that runs on another host (`rex split --host`) gets the desktop's app.
-    if (inApp || m_host->rex->revision() < 64 || !blockHost(m_host, m_sessionId, blockId).isEmpty()) {
-        flashStatus(tr("Opening %1…").arg(name));
-        // Fetched from the pane's machine, so a path on m5 works too.
-        stream->download(path, [failed](const QString &file, const QString &error) {
-            if (!error.isEmpty())
-                return failed(error);
-            QDesktopServices::openUrl(QUrl::fromLocalFile(file));
-        });
-        return;
-    }
+    if (inApp || m_host->rex->revision() < 64 || !blockHost(m_host, m_sessionId, blockId).isEmpty())
+        return openInApp(stream, path);
     RexClient *rex = m_rex;
     const QString session = m_sessionId;
     auto open = [this, rex = QPointer<RexClient>(rex), session, blockId, failed](const QString &kind, const QJsonValue &path) {

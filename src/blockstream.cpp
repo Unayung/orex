@@ -57,19 +57,23 @@ void BlockStream::start(bool take) {
                            {"block_id", m_blockId},
                            {"data_ref_id", "terminal"},
                            {"subprotocol", "rex.data.terminal.v1"}};
-    m_rex->call("data.connect", args, [this](const QJsonObject &payload, const QJsonObject &error) {
+    m_rex->call("data.connect", args, whileHere([this](const QJsonObject &payload, const QJsonObject &error) {
+        if (m_stopped)
+            return;
         if (!error.isEmpty())
             return end(error.value("message").toString());
         m_handshake = QByteArray(1, '\x01') + QByteArray::fromBase64(
             payload.value("ticket").toString().toLatin1(),
             QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
         m_rex->openData(m_data, "/api/data", "rex.data.terminal.v1");
-    });
+    }));
 
     claim(take);
 }
 
 void BlockStream::claim(bool take) {
+    if (m_watching)
+        return;
     m_rex->call("session.own_block",
                 {{"session_id", m_sessionId},
                  {"block_ids", QJsonArray{m_blockId}},
@@ -90,6 +94,8 @@ void BlockStream::setTheme(const QJsonObject &theme) {
         return;
     if (m_terminal)
         m_terminal->setTheme(theme);
+    if (m_watching)
+        return;
     m_rex->callBlock("set_theme",
                 {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", theme}});
 }
@@ -98,8 +104,15 @@ void BlockStream::stop() {
     // Giving the block back lets the Mac app size it again.
     m_stopped = true;
     m_resumeTimer.stop();
-    m_rex->call("session.disown_block", {{"session_id", m_sessionId}, {"block_ids", QJsonArray{m_blockId}}});
+    if (!m_watching)
+        m_rex->call("session.disown_block", {{"session_id", m_sessionId}, {"block_ids", QJsonArray{m_blockId}}});
     m_data.close();
+}
+
+void BlockStream::finish() {
+    stop();
+    m_finishing = true;
+    flushInput();
 }
 
 void BlockStream::end(const QString &reason) {
@@ -175,6 +188,7 @@ void BlockStream::onBinary(const QByteArray &bytes) {
             m_terminal->setTheme(m_theme);
         m_buffer.remove(0, end);
         m_phase = Phase::Live;
+        emit started();
     }
     handleLive();
 }
@@ -211,6 +225,8 @@ void BlockStream::handleRexMessage(const QByteArray &json) {
     if (type == "resize") {
         if (m_terminal)
             m_terminal->resizeGrid(message.value("cols").toInt(), message.value("rows").toInt());
+        if (m_terminal && m_watching)
+            m_terminal->setPtyCell(QSize(message.value("cell_width_px").toInt(), message.value("cell_height_px").toInt()));
     } else if (type == "theme") {
         // Rex echoes the pty's colors, which are the owner's: another client,
         // such as the Mac app, while it owns the pane. With a theme of our
@@ -231,20 +247,25 @@ void BlockStream::sendInput(const QByteArray &bytes) {
 void BlockStream::flushInput() {
     // Block methods run concurrently on the server, so two writes in flight
     // could arrive out of order. Send one at a time and batch what piles up.
-    if (m_writing || m_unsentInput.isEmpty())
+    if (m_writing)
         return;
+    if (m_unsentInput.isEmpty()) {
+        if (m_finishing)
+            deleteLater();
+        return;
+    }
     m_writing = true;
     const QString data = QString::fromUtf8(std::exchange(m_unsentInput, {}));
     m_rex->callBlock("write",
                 {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", QJsonObject{{"data", data}}}},
-                [this](const QJsonObject &, const QJsonObject &) {
+                whileHere([this](const QJsonObject &, const QJsonObject &) {
                     m_writing = false;
                     flushInput();
-                });
+                }));
 }
 
 void BlockStream::requestSize(int cols, int rows) {
-    if (cols <= 0 || rows <= 0)
+    if (m_watching || cols <= 0 || rows <= 0)
         return;
     // A drag of the window or the sidebar edge changes the size many times a
     // second; each resize makes the program redraw, so send only where the
@@ -341,11 +362,11 @@ void BlockStream::upload(const QStringList &paths) {
                                {"batch", batch}, {"index", i}, {"count", files.size()}};
         m_rex->callBlock("upload_begin",
                     {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", args}},
-                    [this, info](const QJsonObject &result, const QJsonObject &error) {
+                    whileHere([this, info](const QJsonObject &result, const QJsonObject &error) {
             if (!error.isEmpty())
                 return emit uploadFailed(error.value("message").toString());
             sendFile(info.fileName(), info.filePath(), ticketOf(result));
-        });
+        }));
     }
 }
 
@@ -376,7 +397,7 @@ void BlockStream::drop(const QStringList &paths, QPoint cell, bool here) {
     if (cell.x() >= 0)
         args.insert("at", QJsonObject{{"x", cell.x()}, {"y", cell.y()}});
     m_rex->callBlock("drop", {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", args}},
-                     [this, infos](const QJsonObject &result, const QJsonObject &error) {
+                     whileHere([this, infos](const QJsonObject &result, const QJsonObject &error) {
         if (!error.isEmpty())
             return emit uploadFailed(error.value("message").toString());
         for (const QJsonValue &value : result.value("send").toArray()) {
@@ -384,7 +405,7 @@ void BlockStream::drop(const QStringList &paths, QPoint cell, bool here) {
             if (i >= 0 && i < infos.size())
                 sendItem(infos.at(i), value.toObject().value("ref").toString());
         }
-    });
+    }));
 }
 
 void BlockStream::dropItems(const QString &fromBlock, const QJsonArray &items, QPoint cell, bool sameMachine) {
@@ -418,7 +439,7 @@ void BlockStream::sendItem(const QFileInfo &info, const QString &ref) {
     m_queue.append([this, info, ref](std::function<void()> next) {
         m_rex->call("data.connect", {{"session_id", m_sessionId}, {"block_id", m_blockId},
                                      {"data_ref_id", ref}, {"subprotocol", "rex.data.bytes.v1"}},
-                    [this, info, next](const QJsonObject &result, const QJsonObject &error) {
+                    whileHere([this, info, next](const QJsonObject &result, const QJsonObject &error) {
             const QString name = info.fileName();
             if (!error.isEmpty()) {
                 emit uploadFailed(tr("%1 couldn't be sent: %2").arg(name, error.value("message").toString()));
@@ -452,7 +473,7 @@ void BlockStream::sendItem(const QFileInfo &info, const QString &ref) {
                     failed(tar->errorString());
             });
             tar->start("tar", {"-cf", "-", "-C", info.absolutePath(), info.fileName()});
-        });
+        }));
     });
     sendQueued();
 }

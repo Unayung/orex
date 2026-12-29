@@ -35,6 +35,12 @@ public:
     // it only gets a block nobody has, and one in use elsewhere stays there.
     void start(bool take = false);
     void stop();
+    // Stops and deletes the stream, once what was typed has been sent.
+    void finish();
+    // Before start(): shows the block and types into it, as the overview's
+    // cards do, but never claims, sizes, or colors it, so the block stays as
+    // it is wherever it's in use.
+    void setWatching() { m_watching = true; }
     // Becomes the block's owner, so the pty takes this pane's size and colors.
     // The Mac app and orex on another computer take blocks while you use them
     // there, so orex claims them when you come back to it. Without `take` it
@@ -79,6 +85,8 @@ public:
     bool hasEnded() const { return m_ended; }
 
 signals:
+    // The block's screen has arrived and shows in the terminal.
+    void started();
     void childExited(int exitCode);
     void ended(const QString &reason);
     // Something went wrong with an upload, for the status line.
@@ -124,6 +132,14 @@ private:
     void handleRexMessage(const QByteArray &json);
     void sendInput(const QByteArray &bytes);
     void flushInput();
+    // A reply handler that does nothing once this stream is gone: a card's
+    // goes as soon as the overview closes, maybe before the reply is here.
+    template <typename F> auto whileHere(F f) {
+        return [self = QPointer<BlockStream>(this), f](const QJsonObject &result, const QJsonObject &error) {
+            if (self)
+                f(result, error);
+        };
+    }
     void requestSize(int cols, int rows);
     void sendSize();
 
@@ -143,6 +159,7 @@ private:
     QTimer m_resumeTimer;
     bool m_stopped = false;
     bool m_ended = false;
+    bool m_watching = false;
     // ESC _ rex1;<nonce>; which starts every message Rex puts in the stream.
     QByteArray m_marker;
     QByteArray m_buffer;
@@ -152,4 +169,5 @@ private:
     QTimer m_resizeTimer;
     QByteArray m_unsentInput;
     bool m_writing = false;
+    bool m_finishing = false;
 };

@@ -93,6 +93,19 @@ When [irex](https://github.com/Unayung/irex)'s irex-push runs on the same
 machine, orex and irex share one list of muted sessions and panes. Ctrl+Shift+A lists every pane running an agent
 on every host, the ones that need you first; pick one to go there.
 
+The overview (Ctrl+Shift+G, or the grid button above the list) shows sessions
+from any of your machines side by side, such as an agent here and a build on
+your Mac. Right-click a session in the list and pick Pin to Overview; orex
+remembers which are pinned. Each gets a card with one of its panes, live, a
+border in its program's status color, and, when it has several tabs or panes, a
+row of them to pick which one the card shows. Click a card to type in it, or
+press Ctrl+Alt+arrow to move between cards; selecting, pasting, scrolling, and
+programs that use the mouse work as in a tab. The text shrinks to fit, and the
+pane keeps the size it has where it's in use. The button on a card, or
+Ctrl+Shift+Enter, goes to the pane itself. Ctrl+Shift+G closes the overview, as
+does Esc while you aren't typing in a card. A card whose machine is asleep says
+so, and carries on once it's back.
+
 The session list works like Rex's sidebar: each machine, its sessions as
 headings, and each session's tabs on one card, a row per tab. A tab split into
 several panes gets a row per pane instead, so every agent's task shows; when
