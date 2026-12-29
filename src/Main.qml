@@ -227,7 +227,7 @@ ApplicationWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     glyph: "grid"
                     checked: backend.overview
-                    tip: qsTr("Overview of pinned sessions") + "  (Ctrl+Shift+G)"
+                    tip: qsTr("Overview of pinned tabs and sessions") + "  (Ctrl+Shift+G)"
                     onClicked: backend.overview = !backend.overview
                 }
             }
@@ -382,6 +382,17 @@ ApplicationWindow {
                             color: row.modelData.focused ? Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.2)
                                  : hover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06) : "transparent"
                         }
+                        Image {
+                            id: tabPin
+                            visible: backend.pinned.includes(row.modelData.window_id)
+                            anchors.right: tabMore.visible ? tabMore.left : parent.right
+                            anchors.rightMargin: tabMore.visible ? 2 : 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            source: "qrc:/icons/ui/pin.svg"
+                            width: 12; height: 12
+                            sourceSize: Qt.size(24, 24)
+                            opacity: 0.75
+                        }
                         // The tab's panes, as up to three stacked icons, badged
                         // with its most urgent status.
                         Item {
@@ -429,7 +440,7 @@ ApplicationWindow {
                         Text {
                             anchors.left: stack.right
                             anchors.leftMargin: 10
-                            anchors.right: tabMore.visible ? tabMore.left : parent.right
+                            anchors.right: tabPin.visible ? tabPin.left : tabMore.visible ? tabMore.left : parent.right
                             anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideRight
@@ -447,7 +458,7 @@ ApplicationWindow {
                             visible: row.isPane
                             anchors.left: stack.right
                             anchors.leftMargin: 10
-                            anchors.right: parent.right
+                            anchors.right: tabPin.visible ? tabPin.left : parent.right
                             anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 2
@@ -539,7 +550,7 @@ ApplicationWindow {
                     opacity: rowDrag.active ? 0.5 : 1
                     DragHandler {
                         id: rowDrag
-                        enabled: row.kind === "tab" && row.current && !(row.modelData.focused ?? false)
+                        enabled: row.kind === "tab" && row.current && !(row.modelData.focused ?? false) && !backend.overview
                         target: null
                         onCentroidChanged: if (active)
                             paneArea.trackDrop(row.modelData.window_id, row.mapToItem(paneArea, centroid.position), true)
@@ -563,7 +574,8 @@ ApplicationWindow {
                     }
                     TapHandler {
                         id: rightTap
-                        enabled: (row.isSession || row.isTab) && !row.isGroup && !row.isPane
+                        // A pane's row has its tab's menu, except in Activity.
+                        enabled: (row.isSession || row.isTab) && !row.isGroup && (!row.isPane || row.modelData.window_id !== undefined)
                         acceptedButtons: Qt.RightButton
                         onTapped: {
                             listMenu.sessionId = row.modelData.session_id
@@ -716,7 +728,7 @@ ApplicationWindow {
                     IconButton {
                         glyph: "grid"
                         checked: backend.overview
-                        tip: qsTr("Overview of pinned sessions") + "  (Ctrl+Shift+G)"
+                        tip: qsTr("Overview of pinned tabs and sessions") + "  (Ctrl+Shift+G)"
                         onClicked: backend.overview = !backend.overview
                     }
 
@@ -868,7 +880,7 @@ ApplicationWindow {
                                         opacity: pillDrag.active ? 0.5 : 1
                                         DragHandler {
                                             id: pillDrag
-                                            enabled: !pill.active
+                                            enabled: !pill.active && !backend.overview
                                             target: null
                                             onCentroidChanged: if (active)
                                                 paneArea.trackDrop(pill.modelData.window_id, pill.mapToItem(paneArea, centroid.position), true)
@@ -988,44 +1000,21 @@ ApplicationWindow {
                     property string dragFrom: ""
                     property bool dragIsTab: false
                     property bool toTabBar: false
-                    property string dropTarget: ""
-                    property string dropZone: ""
 
                     function trackDrop(from, p, isTab) {
                         dragFrom = from
                         dragIsTab = isTab ?? false
-                        let best = null
-                        for (const s of backend.paneSlots) {
-                            if (s.block_id === from) continue
-                            const inside = p.x >= s.x && p.x < s.x + s.width && p.y >= s.y && p.y < s.y + s.height
-                            if (inside && (!best || s.z > best.z)) best = s
-                        }
-                        if (!best) { dropTarget = ""; return }
-                        // The middle swaps the two panes; elsewhere the nearest
-                        // edge says which side the pane goes on. A tab has
-                        // nothing to swap with, so it always takes an edge.
-                        const fx = (p.x - best.x) / best.width, fy = (p.y - best.y) / best.height
-                        let zone = "center"
-                        if (dragIsTab || fx < 0.3 || fx > 0.7 || fy < 0.3 || fy > 0.7) {
-                            const d = { left: fx, right: 1 - fx, up: fy, down: 1 - fy }
-                            zone = Object.keys(d).reduce((a, b) => d[a] <= d[b] ? a : b)
-                        }
-                        dropTarget = best.block_id
-                        dropZone = zone
-                        dropMarker.x = best.x + (zone === "right" ? best.width / 2 : 0)
-                        dropMarker.y = best.y + (zone === "down" ? best.height / 2 : 0)
-                        dropMarker.width = zone === "left" || zone === "right" ? best.width / 2 : best.width
-                        dropMarker.height = zone === "up" || zone === "down" ? best.height / 2 : best.height
+                        dropMarker.over(backend.paneSlots, from, p, dragIsTab)
                     }
                     function finishDrop() {
                         if (toTabBar)
                             backend.paneToTab(dragFrom)
-                        else if (dropTarget.length > 0 && dragIsTab)
-                            backend.dropTab(dragFrom, dropTarget, dropZone)
-                        else if (dropTarget.length > 0)
-                            backend.dropPane(dragFrom, dropTarget, dropZone)
+                        else if (dropMarker.target.length > 0 && dragIsTab)
+                            backend.dropTab(dragFrom, dropMarker.target, dropMarker.zone)
+                        else if (dropMarker.target.length > 0)
+                            backend.dropPane(dragFrom, dropMarker.target, dropMarker.zone)
                         dragFrom = ""
-                        dropTarget = ""
+                        dropMarker.target = ""
                         toTabBar = false
                     }
 
@@ -1148,23 +1137,10 @@ ApplicationWindow {
                                 color: theme.foreground
                                 opacity: (bar.modelData.focused ?? false) ? 0.95 : 0.6
                             }
-                            // The grip: two rows of three dots, part of the bar.
-                            Grid {
+                            // The grip, part of the bar.
+                            DragGrip {
                                 visible: bar.draggable && bar.lit
                                 anchors.centerIn: parent
-                                rows: 2
-                                columns: 3
-                                spacing: 2
-                                Repeater {
-                                    model: 6
-                                    Rectangle {
-                                        width: 2
-                                        height: 2
-                                        radius: 1
-                                        color: bar.lit ? bar.accent : theme.foreground
-                                        opacity: bar.lit ? 1 : 0.35
-                                    }
-                                }
                             }
 
                             // Files on their way to the pane's machine, as Rex's
@@ -1263,8 +1239,10 @@ ApplicationWindow {
                                     dragGhost.follow(p)
                                 }
                                 onActiveChanged: {
+                                    const pane = backend.paneItem(bar.modelData.block_id)
+                                    if (pane) pane.opacity = active ? 0.4 : 1
                                     if (active)
-                                        dragGhost.begin(bar.modelData.block_id, bar.mapToItem(paneArea, centroid.position))
+                                        dragGhost.begin(pane, bar.mapToItem(paneArea, centroid.position))
                                     else {
                                         dragGhost.end()
                                         paneArea.finishDrop()
@@ -1279,48 +1257,9 @@ ApplicationWindow {
                     // server hears about it once, on release.
                     Repeater {
                         model: backend.dividers
-                        delegate: Item {
-                            id: divider
-                            required property var modelData
-                            readonly property bool vertical: modelData.vertical
-                            property real dragAt: modelData.at
-                            x: vertical ? Math.round(modelData.at - 4) : modelData.from
-                            y: vertical ? modelData.from : Math.round(modelData.at - 4)
-                            width: vertical ? 8 : modelData.length
-                            height: vertical ? modelData.length : 8
-                            z: modelData.z
-
-                            HoverHandler {
-                                id: borderHover
-                                cursorShape: divider.vertical ? Qt.SplitHCursor : Qt.SplitVCursor
-                            }
-                            DragHandler {
-                                id: borderDrag
-                                target: null
-                                xAxis.enabled: divider.vertical
-                                yAxis.enabled: !divider.vertical
-                                onCentroidChanged: if (active) {
-                                    const p = divider.mapToItem(paneArea, centroid.position)
-                                    const lo = divider.modelData.start + divider.modelData.size * 0.1
-                                    const hi = divider.modelData.start + divider.modelData.size * 0.9
-                                    divider.dragAt = Math.max(lo, Math.min(hi, divider.vertical ? p.x : p.y))
-                                }
-                                onActiveChanged: if (!active) {
-                                    backend.resizeSplit(divider.modelData.before, divider.modelData.after, divider.vertical,
-                                                        (divider.dragAt - divider.modelData.start) / divider.modelData.size)
-                                }
-                            }
-                            // Hover shows the border is grabbable; a drag shows
-                            // where it's going.
-                            Rectangle {
-                                visible: borderHover.hovered || borderDrag.active
-                                color: Material.accent
-                                opacity: borderDrag.active ? 1 : 0.6
-                                x: divider.vertical ? (borderDrag.active ? divider.dragAt - divider.x : 4) - 1 : 0
-                                y: divider.vertical ? 0 : (borderDrag.active ? divider.dragAt - divider.y : 4) - 1
-                                width: divider.vertical ? 2 : parent.width
-                                height: divider.vertical ? parent.height : 2
-                            }
+                        delegate: SplitDivider {
+                            area: paneArea
+                            onMoved: ratio => backend.resizeSplit(modelData.before, modelData.after, vertical, ratio)
                         }
                     }
 
@@ -1473,64 +1412,9 @@ ApplicationWindow {
                         }
                     }
 
-                    // A small picture of the pane being dragged, under the
-                    // pointer, while the pane itself fades back.
-                    Rectangle {
-                        id: dragGhost
-                        property var source: null   // the pane's terminal
-                        property real scaleTo: 1
-                        visible: false
-                        z: 5001
-                        radius: Math.min(4, theme.radius)
-                        color: theme.background
-                        border.color: Material.accent
-                        border.width: 2
-                        opacity: 0.85
+                    DragGhost { id: dragGhost }
 
-                        function begin(blockId, at) {
-                            source = backend.paneItem(blockId)
-                            if (!source) return
-                            // At most 360 wide, keeping the pane's shape.
-                            scaleTo = Math.min(1, 360 / source.width)
-                            width = Math.round(source.width * scaleTo) + 4
-                            height = Math.round(source.height * scaleTo) + 4
-                            source.grabToImage(result => { ghostImage.source = result.url },
-                                               Qt.size(width - 4, height - 4))
-                            source.opacity = 0.4
-                            follow(at)
-                            visible = true
-                        }
-                        // The picture sits just below and right of the pointer, so
-                        // the drop marker under the pointer stays in view.
-                        function follow(at) {
-                            x = Math.round(at.x + 14)
-                            y = Math.round(at.y + 14)
-                        }
-                        function end() {
-                            visible = false
-                            ghostImage.source = ""
-                            if (source) source.opacity = 1
-                            source = null
-                        }
-
-                        Image {
-                            id: ghostImage
-                            anchors.fill: parent
-                            anchors.margins: 2
-                            smooth: true
-                        }
-                    }
-
-                    // Where the dragged pane would land.
-                    Rectangle {
-                        id: dropMarker
-                        visible: paneArea.dropTarget.length > 0
-                        z: 5000
-                        radius: Math.min(4, theme.radius)
-                        color: Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.22)
-                        border.color: Material.accent
-                        border.width: 2
-                    }
+                    DropMarker { id: dropMarker }
 
                     // Frames of floating layers. They share this parent with
                     // the terminals, so their z interleaves with the panes'.
@@ -1607,67 +1491,89 @@ ApplicationWindow {
                     }
                 }
 
-                // The overview: every pinned session, from any host, on a card
-                // with one of its panes, live, to type in. The panes keep the
-                // size they have where they're in use.
+                // The overview: every pinned tab and session, from any host, on a card
+                // with one of its panes, live, to type in. Cards move and
+                // resize as the panes of a tab do.
                 FocusScope {
                     id: overview
                     anchors.fill: paneArea
                     visible: backend.overview
-                    readonly property int count: backend.pinned.length
-                    // As many columns as make the cards largest.
-                    readonly property int columns: {
-                        let best = 1, size = 0
-                        for (let c = 1; c <= count; ++c) {
-                            const s = Math.min(width / c / 1.6, height / Math.ceil(count / c))
-                            if (s > size) { size = s; best = c }
-                        }
-                        return best
-                    }
-                    readonly property int rows: Math.max(1, Math.ceil(count / columns))
-                    // The card being typed in, or that the arrow keys are on.
-                    property int current: -1
+                    // The pin whose card is being typed in, or that the arrow keys are on.
+                    property string current: ""
                     // On no card at first, so that Esc closes a quick look
                     // rather than interrupt an agent.
-                    onVisibleChanged: if (visible) { current = -1; idle.forceActiveFocus() }
-                    function step(d) { if (count > 0) current = current < 0 ? 0 : Math.max(0, Math.min(count - 1, current + d)) }
+                    onVisibleChanged: if (visible) leaveCards()
+                    function leaveCards() { current = ""; idle.forceActiveFocus() }
+                    function card(pin) {
+                        for (let i = 0; i < cards.count; ++i)
+                            if (cards.itemAt(i)?.pin === pin) return cards.itemAt(i)
+                        return null
+                    }
+                    function step(direction) {
+                        if (backend.cardSlots.length > 0)
+                            current = (current.length > 0 ? backend.cardNeighbor(current, direction) : backend.cardSlots[0].block_id) || current
+                    }
                     // The pane keys, on cards. Returns whether it was one.
                     function run(id) {
-                        const steps = { "pane.focus.left": -1, "pane.focus.right": 1, "pane.focus.up": -columns, "pane.focus.down": columns,
-                                        "pane.focus_previous": -1, "pane.focus_next": 1 }
-                        if (id === "pane.zoom" && current >= 0) cards.itemAt(current)?.open()
-                        else if (id in steps && count > 0) { step(steps[id]); cards.itemAt(current)?.type() }
+                        const places = backend.cardSlots, n = places.length
+                        const at = places.findIndex(s => s.block_id === current)
+                        if (n === 0) return false
+                        if (id === "pane.zoom" && at >= 0) card(current)?.open()
+                        else if (id.startsWith("pane.focus.")) { step(id.split(".")[2]); card(current)?.type() }
+                        else if (id === "pane.focus_next") { current = places[(at + 1) % n].block_id; card(current)?.type() }
+                        else if (id === "pane.focus_previous") { current = places[(at > 0 ? at : n) - 1].block_id; card(current)?.type() }
+                        else if (id.startsWith("pane.move.") || id.startsWith("pane.resize.")) backend.arrangeCard(current, id)
                         else return false
                         return true
                     }
                     Item { id: idle; focus: true }
-                    Keys.onLeftPressed: step(-1)
-                    Keys.onRightPressed: step(1)
-                    Keys.onUpPressed: step(-columns)
-                    Keys.onDownPressed: step(columns)
-                    Keys.onReturnPressed: cards.itemAt(current)?.type()
-                    Keys.onEnterPressed: cards.itemAt(current)?.type()
+                    Keys.onLeftPressed: step("left")
+                    Keys.onRightPressed: step("right")
+                    Keys.onUpPressed: step("up")
+                    Keys.onDownPressed: step("down")
+                    Keys.onReturnPressed: card(current)?.type()
+                    Keys.onEnterPressed: card(current)?.type()
                     Keys.onEscapePressed: backend.overview = false
+
+                    // The pins, kept in step rather than replaced, so pinning
+                    // another leaves the cards there as they are.
+                    ListModel { id: pins }
+                    function sync() {
+                        for (let i = pins.count - 1; i >= 0; --i)
+                            if (!backend.pinned.includes(pins.get(i).pin)) pins.remove(i)
+                        for (let i = pins.count; i < backend.pinned.length; ++i)
+                            pins.append({ pin: backend.pinned[i] })
+                        if (visible && !backend.pinned.includes(current)) leaveCards()
+                    }
+                    Component.onCompleted: sync()
+                    Connections { target: backend; function onPinnedChanged() { overview.sync() } }
+
+                    DropMarker { id: cardMarker }
+                    DragGhost { id: cardGhost }
+                    Repeater {
+                        model: backend.cardDividers
+                        delegate: SplitDivider {
+                            area: overview
+                            onMoved: ratio => backend.resizeCards(modelData.before, modelData.after, ratio)
+                        }
+                    }
 
                     Repeater {
                         id: cards
-                        model: backend.pinned
+                        model: pins
                         delegate: Rectangle {
                             id: card
-                            required property string modelData
-                            required property int index
-                            readonly property var info: backend.overviewCards[modelData] ?? ({})
+                            required property string pin
+                            readonly property var info: backend.overviewCards[pin] ?? ({})
+                            readonly property var place: backend.cardSlots.find(s => s.block_id === pin)
                             readonly property var panes: info.panes ?? []
                             // The pane picked on this card, while it's there;
                             // else the one the session has in front.
                             property string picked: ""
+                            readonly property string session: info.session_id ?? ""
                             readonly property string shown: panes.some(p => p.block_id === picked) ? picked : info.front ?? ""
-                            readonly property string msg: panes.find(p => p.block_id === shown)?.msg ?? ""
-                            readonly property int line: Math.floor(index / overview.columns)
-                            // A last row with fewer cards shares its width among them.
-                            readonly property int inLine: Math.min(overview.columns, overview.count - line * overview.columns)
-                            readonly property real slotWidth: (overview.width + window.gutter) / inLine
-                            readonly property real slotHeight: (overview.height + window.gutter) / overview.rows
+                            readonly property var pane: panes.find(p => p.block_id === shown)
+                            readonly property string msg: pane?.msg ?? ""
                             property bool ready: false
 
                             function colorOf(status) {
@@ -1675,27 +1581,70 @@ ApplicationWindow {
                                      : status === "done" ? theme.green : Material.accent
                             }
                             function reports(status) { return (status ?? "").length > 0 && status !== "idle" }
-                            function open() { if (shown.length > 0) backend.focusPane(modelData, shown) }
+                            function open() { if (shown.length > 0) backend.focusPane(session, shown) }
                             function type() { (shown.length > 0 ? picture : idle).forceActiveFocus() }
-                            function watch() { if (ready) backend.watchPane(picture, modelData, shown) }
+                            function watch() { if (ready) backend.watchPane(picture, session, shown) }
                             onShownChanged: watch()
+                            onSessionChanged: watch()  // a tab can move to another session
                             Component.onCompleted: { ready = true; watch() }
 
-                            x: Math.round((index - line * overview.columns) * slotWidth)
-                            y: Math.round(line * slotHeight)
-                            width: Math.round(slotWidth) - window.gutter
-                            height: Math.round(slotHeight) - window.gutter
+                            x: place?.x ?? 0
+                            y: place?.y ?? 0
+                            width: place?.width ?? 0
+                            height: place?.height ?? 0
                             radius: 10
                             color: theme.background
-                            border.width: reports(info.status) || overview.current === index ? 2 : 1
-                            border.color: overview.current === index ? theme.foreground
+                            border.width: reports(info.status) || overview.current === pin ? 2 : 1
+                            border.color: overview.current === pin ? theme.foreground
                                         : reports(info.status) ? colorOf(info.status)
                                         : cardHover.hovered ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.35) : window.hairline
 
                             HoverHandler { id: cardHover }
-                            TapHandler { onTapped: { overview.current = card.index; card.type() } }
+                            TapHandler { onTapped: { overview.current = card.pin; card.type() } }
 
-                            // The session, its machine, and what its program says.
+                            // The title bar is the handle to move the card by.
+                            Item {
+                                id: cardBar
+                                readonly property bool draggable: backend.cardSlots.length > 1
+                                readonly property bool lit: draggable && (cardBarHover.hovered || cardDrag.active)
+                                x: 2
+                                y: 2
+                                width: parent.width - 4
+                                height: 32
+                                clip: true
+                                Rectangle {
+                                    width: parent.width
+                                    height: parent.height + 10
+                                    radius: 8
+                                    color: cardDrag.active ? Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.3)
+                                         : cardBar.lit ? Qt.rgba(window.fg.r, window.fg.g, window.fg.b, 0.06) : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 90 } }
+                                }
+                                HoverHandler {
+                                    id: cardBarHover
+                                    cursorShape: !cardBar.draggable ? Qt.ArrowCursor : cardDrag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                }
+                                DragHandler {
+                                    id: cardDrag
+                                    enabled: cardBar.draggable
+                                    target: null
+                                    onCentroidChanged: if (active) {
+                                        const p = cardBar.mapToItem(overview, centroid.position)
+                                        cardMarker.over(backend.cardSlots, card.pin, p)
+                                        cardGhost.follow(p)
+                                    }
+                                    onActiveChanged: {
+                                        if (active)
+                                            return cardGhost.begin(picture, cardBar.mapToItem(overview, centroid.position))
+                                        cardGhost.end()
+                                        const target = cardMarker.target
+                                        cardMarker.target = ""
+                                        if (target.length > 0) backend.dropCard(card.pin, target, cardMarker.zone)
+                                    }
+                                }
+                            }
+
+                            // The tab or session, where it is, and what its program says.
                             RowLayout {
                                 id: cardTitle
                                 x: 12
@@ -1709,14 +1658,21 @@ ApplicationWindow {
                                     font.pixelSize: 13
                                     font.weight: Font.DemiBold
                                 }
-                                Label { text: card.info.host_label ?? ""; font.pixelSize: 12; opacity: 0.55 }
+                                Label {
+                                    Layout.maximumWidth: cardTitle.width * 0.3
+                                    elide: Text.ElideRight
+                                    text: card.info.host_label ?? ""
+                                    font.pixelSize: 12
+                                    opacity: 0.55
+                                }
                                 Label {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     text: card.info.away ? qsTr("Reconnecting…") : card.msg
                                     font.pixelSize: 12
-                                    color: card.info.away ? theme.foreground : card.colorOf(card.info.status)
+                                    color: card.info.away ? theme.foreground : card.colorOf(card.pane?.status)
                                 }
+                                DragGrip { opacity: cardBar.lit ? 1 : 0 }
                                 IconButton {
                                     visible: card.shown.length > 0
                                     focusPolicy: Qt.NoFocus
@@ -1728,11 +1684,12 @@ ApplicationWindow {
                                     focusPolicy: Qt.NoFocus
                                     glyph: "close"
                                     tip: qsTr("Unpin from Overview")
-                                    onClicked: backend.togglePinned(card.modelData)
+                                    onClicked: backend.togglePinned(card.pin)
                                 }
                             }
 
                             // Its panes, from every tab: click one to see it here.
+                            // A pinned tab's only pane is already in the title.
                             ListView {
                                 id: chips
                                 anchors.top: cardTitle.bottom
@@ -1743,7 +1700,7 @@ ApplicationWindow {
                                 spacing: 4
                                 clip: true
                                 boundsBehavior: Flickable.StopAtBounds
-                                model: card.panes
+                                model: card.info.tab && card.panes.length < 2 ? [] : card.panes
                                 delegate: Rectangle {
                                     id: paneChip
                                     required property var modelData
@@ -1794,11 +1751,10 @@ ApplicationWindow {
                                 anchors.margins: 9
                                 anchors.topMargin: cardTitle.height + chips.height + 6
                                 visible: card.shown.length > 0
-                                preview: true
                                 // The card stays on the pane you type in, even
                                 // if the session's tab changes elsewhere.
-                                onActiveFocusChanged: if (activeFocus) { overview.current = card.index; card.picked = card.shown }
-                                opacity: card.info.away ? 0.35 : 1
+                                onActiveFocusChanged: if (activeFocus) { overview.current = card.pin; card.picked = card.shown }
+                                opacity: card.info.away || cardDrag.active ? 0.4 : 1
                                 fontSize: backend.fontSize
                             }
                             Label {
@@ -1815,17 +1771,17 @@ ApplicationWindow {
 
                     Column {
                         anchors.centerIn: parent
-                        visible: overview.count === 0
+                        visible: pins.count === 0
                         spacing: 14
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: qsTr("No pinned sessions")
+                            text: qsTr("Nothing pinned")
                             font.pixelSize: 18
                             opacity: 0.8
                         }
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: qsTr("Right-click a session in the list and pick Pin to Overview.")
+                            text: qsTr("Right-click a tab or session in the list and pick Pin to Overview.")
                             opacity: 0.5
                         }
                     }
@@ -2031,6 +1987,138 @@ ApplicationWindow {
                     opacity: 0.6
                 }
             }
+        }
+    }
+
+    // Two rows of three dots: what's under them can be dragged.
+    component DragGrip: Grid {
+        rows: 2
+        columns: 3
+        spacing: 2
+        Repeater {
+            model: 6
+            Rectangle { width: 2; height: 2; radius: 1; color: Material.accent }
+        }
+    }
+
+    // Where a dragged pane or card would land: the one under the pointer, and
+    // the part of it the drag would go to.
+    component DropMarker: Rectangle {
+        property string target: ""
+        property string zone: ""
+        visible: target.length > 0
+        z: 5000
+        radius: Math.min(4, theme.radius)
+        color: Qt.rgba(Material.accent.r, Material.accent.g, Material.accent.b, 0.22)
+        border.color: Material.accent
+        border.width: 2
+
+        function over(places, from, p, edgesOnly) {
+            let best = null
+            for (const s of places) {
+                if (s.block_id === from) continue
+                const inside = p.x >= s.x && p.x < s.x + s.width && p.y >= s.y && p.y < s.y + s.height
+                if (inside && (!best || s.z > best.z)) best = s
+            }
+            if (!best) { target = ""; return }
+            // The middle swaps the two; elsewhere the nearest edge says which
+            // side the dragged one goes on. A tab has nothing to swap with,
+            // so it always takes an edge.
+            const fx = (p.x - best.x) / best.width, fy = (p.y - best.y) / best.height
+            zone = "center"
+            if (edgesOnly || fx < 0.3 || fx > 0.7 || fy < 0.3 || fy > 0.7) {
+                const d = { left: fx, right: 1 - fx, up: fy, down: 1 - fy }
+                zone = Object.keys(d).reduce((a, b) => d[a] <= d[b] ? a : b)
+            }
+            target = best.block_id
+            x = best.x + (zone === "right" ? best.width / 2 : 0)
+            y = best.y + (zone === "down" ? best.height / 2 : 0)
+            width = zone === "left" || zone === "right" ? best.width / 2 : best.width
+            height = zone === "up" || zone === "down" ? best.height / 2 : best.height
+        }
+    }
+
+    // A small picture of the terminal being dragged, under the pointer.
+    component DragGhost: Rectangle {
+        id: ghost
+        visible: false
+        z: 5001
+        radius: Math.min(4, theme.radius)
+        color: theme.background
+        border.color: Material.accent
+        border.width: 2
+        opacity: 0.85
+
+        function begin(source, at) {
+            if (!source) return
+            // At most 360 wide, keeping its shape.
+            const scaleTo = Math.min(1, 360 / source.width)
+            width = Math.round(source.width * scaleTo) + 4
+            height = Math.round(source.height * scaleTo) + 4
+            source.grabToImage(result => { ghostImage.source = result.url }, Qt.size(width - 4, height - 4))
+            follow(at)
+            visible = true
+        }
+        // The picture sits just below and right of the pointer, so the drop
+        // marker under the pointer stays in view.
+        function follow(at) {
+            x = Math.round(at.x + 14)
+            y = Math.round(at.y + 14)
+        }
+        function end() {
+            visible = false
+            ghostImage.source = ""
+        }
+
+        Image {
+            id: ghostImage
+            anchors.fill: parent
+            anchors.margins: 2
+            smooth: true
+        }
+    }
+
+    // The border between two panes or cards, to give either side more room.
+    // A line shows where it will go, and `moved` comes once, on release.
+    component SplitDivider: Item {
+        id: divider
+        required property var modelData
+        property Item area
+        signal moved(real ratio)
+        readonly property bool vertical: modelData.vertical
+        property real dragAt: modelData.at
+        x: vertical ? Math.round(modelData.at - 4) : modelData.from
+        y: vertical ? modelData.from : Math.round(modelData.at - 4)
+        width: vertical ? 8 : modelData.length
+        height: vertical ? modelData.length : 8
+        z: modelData.z
+
+        HoverHandler {
+            id: borderHover
+            cursorShape: divider.vertical ? Qt.SplitHCursor : Qt.SplitVCursor
+        }
+        DragHandler {
+            id: borderDrag
+            target: null
+            xAxis.enabled: divider.vertical
+            yAxis.enabled: !divider.vertical
+            onCentroidChanged: if (active) {
+                const p = divider.mapToItem(divider.area, centroid.position)
+                const lo = divider.modelData.start + divider.modelData.size * 0.1
+                const hi = divider.modelData.start + divider.modelData.size * 0.9
+                divider.dragAt = Math.max(lo, Math.min(hi, divider.vertical ? p.x : p.y))
+            }
+            onActiveChanged: if (!active) divider.moved((divider.dragAt - divider.modelData.start) / divider.modelData.size)
+        }
+        // Hover shows the border is grabbable; a drag shows where it's going.
+        Rectangle {
+            visible: borderHover.hovered || borderDrag.active
+            color: Material.accent
+            opacity: borderDrag.active ? 1 : 0.6
+            x: divider.vertical ? (borderDrag.active ? divider.dragAt - divider.x : 4) - 1 : 0
+            y: divider.vertical ? 0 : (borderDrag.active ? divider.dragAt - divider.y : 4) - 1
+            width: divider.vertical ? 2 : parent.width
+            height: divider.vertical ? parent.height : 2
         }
     }
 
@@ -2288,10 +2376,9 @@ ApplicationWindow {
                                     listMenu.label, listMenu.sessionId, listMenu.windowId)
         }
         MenuItem {
-            visible: !listMenu.windowId
-            height: visible ? implicitHeight : 0
-            text: backend.pinned.includes(listMenu.sessionId) ? qsTr("Unpin from Overview") : qsTr("Pin to Overview")
-            onTriggered: backend.togglePinned(listMenu.sessionId)
+            readonly property string pin: listMenu.windowId || listMenu.sessionId
+            text: backend.pinned.includes(pin) ? qsTr("Unpin from Overview") : qsTr("Pin to Overview")
+            onTriggered: backend.togglePinned(pin)
         }
         MenuSeparator {}
         MenuItem {

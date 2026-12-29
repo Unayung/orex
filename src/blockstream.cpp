@@ -34,6 +34,9 @@ BlockStream::BlockStream(RexClient *rex, const QString &sessionId, const QString
     });
     m_resumeTimer.setSingleShot(true);
     connect(&m_resumeTimer, &QTimer::timeout, this, &BlockStream::sendResume);
+    m_busyTimer.setSingleShot(true);
+    m_busyTimer.setInterval(100);
+    connect(&m_busyTimer, &QTimer::timeout, this, &BlockStream::open);
     connect(terminal, &TerminalItem::input, this, &BlockStream::sendInput);
     connect(terminal, &TerminalItem::gridSizeChanged, this, &BlockStream::requestSize);
     m_resizeTimer.setSingleShot(true);
@@ -45,7 +48,15 @@ BlockStream::BlockStream(RexClient *rex, const QString &sessionId, const QString
 }
 
 void BlockStream::start(bool take) {
+    if (m_finishing)
+        return;
+    open();
+    claim(take);
+}
+
+void BlockStream::open() {
     m_stopped = m_ended = false;
+    m_busyTimer.stop();
     m_handshaking = true;
     m_phase = Phase::Snapshot;
     m_buffer.clear();
@@ -67,25 +78,21 @@ void BlockStream::start(bool take) {
             QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
         m_rex->openData(m_data, "/api/data", "rex.data.terminal.v1");
     }));
-
-    claim(take);
 }
 
 void BlockStream::claim(bool take) {
-    if (m_watching)
-        return;
     m_rex->call("session.own_block",
                 {{"session_id", m_sessionId},
                  {"block_ids", QJsonArray{m_blockId}},
                  {"mode", take ? "take" : "request"}},
-                [this](const QJsonObject &, const QJsonObject &) {
+                whileHere([this](const QJsonObject &, const QJsonObject &) {
                     // Size and colors apply once we own the block, so send
                     // ours again: another client may have changed both.
                     if (m_terminal && m_terminal->cols() > 0)
                         requestSize(m_terminal->cols(), m_terminal->rows());
                     if (!m_theme.isEmpty())
                         setTheme(m_theme);
-                });
+                }));
 }
 
 void BlockStream::setTheme(const QJsonObject &theme) {
@@ -94,24 +101,30 @@ void BlockStream::setTheme(const QJsonObject &theme) {
         return;
     if (m_terminal)
         m_terminal->setTheme(theme);
-    if (m_watching)
-        return;
     m_rex->callBlock("set_theme",
                 {{"session_id", m_sessionId}, {"block_id", m_blockId}, {"args", theme}});
 }
 
 void BlockStream::stop() {
+    pause();
     // Giving the block back lets the Mac app size it again.
+    m_rex->call("session.disown_block", {{"session_id", m_sessionId}, {"block_ids", QJsonArray{m_blockId}}});
+}
+
+void BlockStream::pause() {
     m_stopped = true;
     m_resumeTimer.stop();
-    if (!m_watching)
-        m_rex->call("session.disown_block", {{"session_id", m_sessionId}, {"block_ids", QJsonArray{m_blockId}}});
+    m_busyTimer.stop();
     m_data.close();
 }
 
-void BlockStream::finish() {
-    stop();
+void BlockStream::finish(bool release) {
+    if (release)
+        stop();
+    else
+        pause();
     m_finishing = true;
+    setParent(m_rex);  // the terminal may go before the last write is out
     flushInput();
 }
 
@@ -149,6 +162,7 @@ void BlockStream::onWelcome(const QByteArray &welcome) {
     m_token = welcome.mid(1, 16);
     m_holdMs = int(qFromLittleEndian<quint32>(welcome.constData() + 20));
     m_dropped.invalidate();
+    m_busyTries = 0;
     m_handshaking = false;
     if (resumed) {
         // Same stream, same nonce: carry on from where the bytes stopped.
@@ -169,6 +183,12 @@ void BlockStream::onBinary(const QByteArray &bytes) {
             qInfo("orex: %s: resume refused (0x%02x), starting over", qPrintable(m_blockId), reason);
             m_data.close();   // so the server closing it doesn't end the new stream
             return start();
+        }
+        // 0x02: this client has a stream of the block already, which is the one
+        // a card or a pane just closed, if the server hasn't noticed yet.
+        if (reason == 0x02 && m_busyTries++ < 30) {
+            m_data.close();
+            return m_busyTimer.start();
         }
         return end(QStringLiteral("data handshake rejected, reason 0x%1").arg(reason, 2, 16, QChar('0')));
     }
@@ -225,8 +245,6 @@ void BlockStream::handleRexMessage(const QByteArray &json) {
     if (type == "resize") {
         if (m_terminal)
             m_terminal->resizeGrid(message.value("cols").toInt(), message.value("rows").toInt());
-        if (m_terminal && m_watching)
-            m_terminal->setPtyCell(QSize(message.value("cell_width_px").toInt(), message.value("cell_height_px").toInt()));
     } else if (type == "theme") {
         // Rex echoes the pty's colors, which are the owner's: another client,
         // such as the Mac app, while it owns the pane. With a theme of our
@@ -265,7 +283,8 @@ void BlockStream::flushInput() {
 }
 
 void BlockStream::requestSize(int cols, int rows) {
-    if (m_watching || cols <= 0 || rows <= 0)
+    // Paused, an overview card shows the block, at the card's size.
+    if (m_stopped || cols <= 0 || rows <= 0)
         return;
     // A drag of the window or the sidebar edge changes the size many times a
     // second; each resize makes the program redraw, so send only where the
@@ -275,7 +294,7 @@ void BlockStream::requestSize(int cols, int rows) {
 }
 
 void BlockStream::sendSize() {
-    if (m_pendingSize.isEmpty() || !m_terminal)
+    if (m_stopped || m_pendingSize.isEmpty() || !m_terminal)
         return;
     // A resize makes the program redraw, which would end a selection being
     // dragged, so it waits for the mouse button.

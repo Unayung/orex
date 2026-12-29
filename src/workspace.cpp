@@ -26,6 +26,7 @@
 #include <QRegularExpression>
 #include <QUrl>
 #include <memory>
+#include <optional>
 #include <qrencode.h>
 
 #include "blockstream.h"
@@ -100,6 +101,157 @@ void collectBlocks(const QJsonObject &node, QList<QPair<QString, QRectF>> &out) 
     collectBlocks(split.value("after").toObject(), out);
 }
 
+// The dividers of a layout in pixels: `toPx` maps window fractions into the
+// layer's area, which differs for floating layers.
+static void addDividers(QVariantList &dividers, const QJsonObject &layout, const std::function<QRectF(const QRectF &)> &toPx, qreal z) {
+    QList<Split> splits;
+    collectSplits(layout, splits);
+    for (const Split &sp : std::as_const(splits)) {
+        const QRectF px = toPx(sp.rect);
+        const qreal at = sp.sideBySide ? px.x() + px.width() * sp.ratio : px.y() + px.height() * sp.ratio;
+        dividers.append(QVariantMap{{"vertical", sp.sideBySide}, {"at", at},
+                                    {"from", sp.sideBySide ? px.y() : px.x()},
+                                    {"length", sp.sideBySide ? px.height() : px.width()},
+                                    {"start", sp.sideBySide ? px.x() : px.y()},
+                                    {"size", sp.sideBySide ? px.width() : px.height()},
+                                    {"z", z}, {"before", sp.before}, {"after", sp.after}});
+    }
+}
+
+// The split whose border resizing a block that way moves: the one on that
+// side, or at the edge of the window the one on its other side, as in tmux.
+static std::optional<Split> borderToMove(const QJsonObject &layout, const QString &block, const QString &dir) {
+    const bool sideBySide = dir == "left" || dir == "right";
+    const bool forward = dir == "right" || dir == "down";
+    QList<QPair<QString, QRectF>> blocks;
+    collectBlocks(layout, blocks);
+    QRectF r;
+    for (const auto &[b, rect] : std::as_const(blocks))
+        if (b == block)
+            r = rect;
+    const qreal mid = sideBySide ? r.center().y() : r.center().x();
+    const qreal ahead = sideBySide ? (forward ? r.right() : r.left()) : (forward ? r.bottom() : r.top());
+    const qreal behind = sideBySide ? (forward ? r.left() : r.right()) : (forward ? r.top() : r.bottom());
+    QList<Split> splits;
+    collectSplits(layout, splits);
+    std::optional<Split> pick;
+    for (const Split &sp : std::as_const(splits)) {
+        const qreal at = sideBySide ? sp.rect.x() + sp.rect.width() * sp.ratio : sp.rect.y() + sp.rect.height() * sp.ratio;
+        const bool spans = sideBySide ? sp.rect.top() <= mid && mid <= sp.rect.bottom()
+                                      : sp.rect.left() <= mid && mid <= sp.rect.right();
+        if (sp.sideBySide != sideBySide || !spans)
+            continue;
+        if (qAbs(at - ahead) < 0.01)
+            pick = sp;
+        else if (!pick && qAbs(at - behind) < 0.01)
+            pick = sp;
+    }
+    return pick;
+}
+
+// The overview's cards have a layout tree of orex's own, built and changed
+// with these. Its leaves are pins, and it has no rects until withRects.
+static QJsonObject leaf(const QString &id) { return QJsonObject{{"block_id", id}}; }
+
+static QJsonObject splitOf(bool sideBySide, qreal ratio, const QJsonObject &before, const QJsonObject &after) {
+    return QJsonObject{{"split", QJsonObject{{"direction", sideBySide ? "horizontal" : "vertical"}, {"ratio", ratio},
+                                             {"before", before}, {"after", after}}}};
+}
+
+// Puts what `f` makes of its ID in place of each leaf. Where that's nothing,
+// the other side of the split takes the room.
+QJsonObject mapLeaves(const QJsonObject &node, const std::function<QJsonObject(const QString &)> &f) {
+    if (node.contains("block_id"))
+        return f(node.value("block_id").toString());
+    const QJsonObject split = node.value("split").toObject();
+    if (split.isEmpty())
+        return {};
+    const QJsonObject before = mapLeaves(split.value("before").toObject(), f);
+    const QJsonObject after = mapLeaves(split.value("after").toObject(), f);
+    if (before.isEmpty() || after.isEmpty())
+        return before.isEmpty() ? after : before;
+    return splitOf(split.value("direction").toString() != "vertical", split.value("ratio").toDouble(0.5), before, after);
+}
+
+// Moves a leaf to one side of another, or for "center" swaps the two.
+QJsonObject withMoved(const QJsonObject &layout, const QString &id, const QString &target, const QString &zone) {
+    if (zone == "center")
+        return mapLeaves(layout, [&](const QString &l) { return leaf(l == id ? target : l == target ? id : l); });
+    const bool first = zone == "left" || zone == "up";
+    const QJsonObject rest = mapLeaves(layout, [&](const QString &l) { return l == id ? QJsonObject() : leaf(l); });
+    return mapLeaves(rest, [&](const QString &l) {
+        return l != target ? leaf(l) : splitOf(zone == "left" || zone == "right", 0.5, leaf(first ? id : l), leaf(first ? l : id));
+    });
+}
+
+// Sets the ratio of the split with these leaves first on either side.
+QJsonObject withRatio(const QJsonObject &node, const QString &before, const QString &after, qreal ratio) {
+    if (!node.contains("split"))
+        return node;
+    QJsonObject split = node.value("split").toObject();
+    const QJsonObject b = split.value("before").toObject(), a = split.value("after").toObject();
+    if (firstBlock(b) == before && firstBlock(a) == after) {
+        split.insert("ratio", ratio);
+    } else {
+        split.insert("before", withRatio(b, before, after, ratio));
+        split.insert("after", withRatio(a, before, after, ratio));
+    }
+    return QJsonObject{{"split", split}};
+}
+
+QJsonObject withRects(QJsonObject node, const QRectF &r) {
+    if (node.isEmpty())
+        return node;
+    node.insert("rect", QJsonArray{r.x(), r.y(), r.width(), r.height()});
+    if (node.contains("split")) {
+        QJsonObject split = node.value("split").toObject();
+        const qreal ratio = split.value("ratio").toDouble(0.5);
+        QRectF before = r, after = r;
+        if (split.value("direction").toString() != "vertical") {
+            before.setWidth(r.width() * ratio);
+            after.setLeft(before.right());
+        } else {
+            before.setHeight(r.height() * ratio);
+            after.setTop(before.bottom());
+        }
+        split.insert("before", withRects(split.value("before").toObject(), before));
+        split.insert("after", withRects(split.value("after").toObject(), after));
+        node.insert("split", split);
+    }
+    return node;
+}
+
+// An even grid, with as many columns as make its cells largest. A last row
+// with fewer cells shares its width among them.
+QJsonObject gridOf(const QStringList &ids, const QSizeF &area) {
+    if (ids.isEmpty())
+        return {};
+    const int count = ids.size();
+    int columns = 1;
+    qreal best = 0;
+    for (int c = 1; c <= count; ++c) {
+        const qreal size = qMin(area.width() / c / 1.6, area.height() / ((count + c - 1) / c));
+        if (size > best) {
+            best = size;
+            columns = c;
+        }
+    }
+    const auto evenly = [](const QList<QJsonObject> &nodes, bool sideBySide) {
+        QJsonObject out = nodes.last();
+        for (int i = nodes.size() - 2; i >= 0; --i)
+            out = splitOf(sideBySide, 1.0 / (nodes.size() - i), nodes.at(i), out);
+        return out;
+    };
+    QList<QJsonObject> rows;
+    for (int i = 0; i < count; i += columns) {
+        QList<QJsonObject> row;
+        for (const QString &id : ids.mid(i, columns))
+            row.append(leaf(id));
+        rows.append(evenly(row, true));
+    }
+    return evenly(rows, false);
+}
+
 Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(theme) {
     m_pairPoll.setInterval(1000);
     connect(&m_pairPoll, &QTimer::timeout, this, [this] {
@@ -138,6 +290,7 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     m_keepEmpty = QSettings().value("sessions/keepEmpty", false).toBool();
     m_pinned = QSettings().value("overview/pinned").toStringList();
     m_pinnedNames = QSettings().value("overview/names").toMap();
+    m_cardLayout = QJsonDocument::fromJson(QSettings().value("overview/layout").toByteArray()).object();
     m_undoSecs = qBound(0, QSettings().value("undo/seconds", 60).toInt(), 600);
     const QVariantMap seen = QSettings().value("activity/seen").toMap();
     for (auto it = seen.cbegin(); it != seen.cend(); ++it)
@@ -221,9 +374,9 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
     connect(host->rex, &RexClient::ready, this, [this, host, forget] {
         host->problem.clear();
         if (host->rex->resumed() && m_overview)
-            for (const QString &id : std::as_const(m_pinned))
-                if (hostOf(id) == host)
-                    fetchSessionView(host, id);
+            for (const QString &sessionId : pinnedSessions())
+                if (hostOf(sessionId) == host)
+                    fetchSessionView(host, sessionId);
         if (!host->rex->resumed()) {
             forget();
         } else if (host == m_host && !m_sessionId.isEmpty()) {
@@ -239,7 +392,7 @@ Workspace::Host *Workspace::addHost(const QString &key, const QString &label, co
                 applyView(view.contains("view") ? view.value("view").toObject() : view);
             });
             for (const Pane &pane : std::as_const(m_panes))
-                if (pane.stream && pane.stream->hasEnded())
+                if (pane.stream && pane.started && pane.stream->hasEnded())
                     pane.stream->start(inUse());
         }
         // Session-wide events keep the session list current; block output
@@ -747,6 +900,7 @@ void Workspace::rebuildSessions() {
                                                    && !programName(blockId).isEmpty();
                             tabs.append(QVariantMap{{"kind", "pane"}, {"session_id", sessionId}, {"block_id", blockId},
                                                     {"window_id", window.value("window_id").toString()},
+                                                    {"label", window.value("label").toString()},
                                                     {"title", paneName}, {"where", generated ? QString() : shortDir(host, blockId)},
                                                     {"msg", m_programs.value(blockId).msg},
                                                     {"icons", QVariantList{agentIcon(m_agents.value(blockId))}},
@@ -813,51 +967,84 @@ void Workspace::rebuildOverview() {
     const auto rank = [](const QString &x) { return x == "blocked" || x == "error" ? 3 : x == "working" ? 2 : x == "done" ? 1 : 0; };
     QVariantMap cards;
     for (const QString &id : std::as_const(m_pinned)) {
-        const Host *host = hostOf(id);
+        const bool tab = id.startsWith("window:");
+        const QString sessionId = sessionOfPin(id);
+        const Host *host = hostOf(sessionId);
         if (!host) {
             QVariantMap card = m_pinnedNames.value(id).toMap();
+            // A tab is found through its session's view, which comes after the list.
+            const auto reading = [](const Host *h) {
+                return std::any_of(h->sessions.cbegin(), h->sessions.cend(), [h](const QVariant &s) {
+                    return !h->views.contains(s.toMap().value("session_id").toString());
+                });
+            };
             for (const Host *h : std::as_const(m_hosts))
                 if (h->key == card.value("host").toString())
                     host = h;
             card.insert("problem", !host ? tr("Its machine isn't in the host list any more")
                                  : host->paused ? tr("%1 is disconnected").arg(host->label)
-                                 : host->problem == tr("Connecting…") || (host->problem.isEmpty() && !host->listed) ? tr("Connecting…")
+                                 : host->problem == tr("Connecting…") || (host->problem.isEmpty() && (!host->listed || (tab && reading(host)))) ? tr("Connecting…")
                                  : !host->problem.isEmpty() ? tr("Can't reach %1, retrying…").arg(host->label)
-                                 : tr("This session was closed"));
+                                 : tab ? tr("This tab was closed") : tr("This session was closed"));
             cards.insert(id, card);
             continue;
         }
-        QVariantMap card{{"host", host->key}, {"host_label", host->label}};
+        QString label;
         for (const QVariant &s : host->sessions)
-            if (s.toMap().value("session_id").toString() == id)
-                card.insert("label", s.toMap().value("label"));
-        if (m_pinnedNames.value(id).toMap() != card) {
-            m_pinnedNames.insert(id, card);
-            QSettings().setValue("overview/names", m_pinnedNames);
-        }
-        const QJsonObject view = host->views.value(id);
+            if (s.toMap().value("session_id").toString() == sessionId)
+                label = s.toMap().value("label").toString();
+        const QString where = tab ? QStringLiteral("%1 · %2").arg(host->label, label) : host->label;
+        const QJsonObject view = host->views.value(sessionId);
         QVariantList panes;
         QString status, front;
         for (const QJsonValue &w : view.value("windows").toArray()) {
             const QJsonObject window = w.toObject();
-            const bool active = window.value("window_id") == view.value("active_window_id");
-            for (const QJsonValue &l : window.value("layers").toArray())
+            // A tab with a card of its own is only there.
+            const QString windowId = window.value("window_id").toString();
+            if (tab ? windowId != id : m_pinned.contains(windowId))
+                continue;
+            const bool active = tab || window.value("window_id") == view.value("active_window_id");
+            const QString name = hasDefaultLabel(window) ? QString() : window.value("label").toString();
+            const QJsonArray layers = window.value("layers").toArray();
+            int count = 0;
+            for (const QJsonValue &l : layers)
+                count += l.toObject().value("blocks").toArray().size();
+            for (const QJsonValue &l : layers)
                 for (const QJsonValue &b : l.toObject().value("blocks").toArray()) {
                     if (!drawable(host, b.toObject()))
                         continue;
                     const QString blockId = b.toObject().value("block_id").toString();
-                    if (front.isEmpty() || (active && blockId == window.value("focused_block_id").toString()))
+                    if (const QString owner = b.toObject().value("owner").toString(); !owner.isEmpty() && owner != host->rex->clientId())
+                        m_lent.insert(blockId);
+                    const bool inFront = front.isEmpty() || (active && blockId == window.value("focused_block_id").toString());
+                    if (inFront)
                         front = blockId;
                     if (rank(statusOf(blockId)) > rank(status))
                         status = statusOf(blockId);
-                    QString title = hasDefaultLabel(window) ? paneTitle(host, blockId) : window.value("label").toString();
+                    QString title = paneTitle(host, blockId);
                     if (title.isEmpty())
                         title = b.toObject().value("label").toString();
+                    if (tab && inFront)
+                        label = name.isEmpty() ? title : name;
+                    // A name someone gave the tab, unless it has other panes to tell apart.
+                    if (!name.isEmpty() && count == 1)
+                        title = name;
                     panes.append(QVariantMap{{"block_id", blockId}, {"title", title},
                                              {"icon", agentIcon(m_agents.value(blockId))}, {"status", statusOf(blockId)},
                                              {"msg", m_programs.value(blockId).msg}});
                 }
         }
+        QVariantMap card{{"host", host->key}, {"host_label", where}, {"label", label}};
+        const QVariantMap known = m_pinnedNames.value(id).toMap();
+        if (known != card) {
+            m_pinnedNames.insert(id, card);
+            // Programs can change a tab's title several times a second; a new
+            // title alone is saved when the overview closes.
+            if (!tab || known.value("host_label") != where)
+                QSettings().setValue("overview/names", m_pinnedNames);
+        }
+        card.insert("session_id", sessionId);
+        card.insert("tab", tab);
         card.insert("panes", panes);
         card.insert("front", front);
         // The connection dropped and may resume; until then the picture is old.
@@ -865,7 +1052,10 @@ void Workspace::rebuildOverview() {
         card.insert("status", status);
         // Empty until its view is read, which takes a moment on a slow host.
         if (panes.isEmpty())
-            card.insert("problem", view.isEmpty() ? tr("Connecting…") : tr("This session has no tabs"));
+            card.insert("problem", view.isEmpty() ? tr("Connecting…")
+                                 : tab ? tr("orex can't show what's in this tab")
+                                 : view.value("windows").toArray().isEmpty() ? tr("This session has no tabs")
+                                 : tr("Its tabs are on their own cards"));
         cards.insert(id, card);
     }
     if (cards == m_overviewCards)
@@ -888,10 +1078,29 @@ void Workspace::setOverview(bool on) {
     emit overviewChanged();
     m_overviewCards.clear();
     emit overviewCardsChanged();
-    for (const QString &id : std::as_const(m_pinned))
-        detachPinned(id);
+    for (const QString &sessionId : pinnedSessions())
+        detachPinned(sessionId);
+    QSettings().setValue("overview/names", m_pinnedNames);
     layoutPanes();
     markSeen();
+}
+
+QString Workspace::sessionOfPin(const QString &id) const {
+    if (!id.startsWith("window:"))
+        return id;
+    for (const Host *host : m_hosts)
+        for (auto it = host->views.cbegin(); it != host->views.cend(); ++it)
+            for (const QJsonValue &w : it.value().value("windows").toArray())
+                if (w.toObject().value("window_id").toString() == id)
+                    return it.key();
+    return {};
+}
+
+QSet<QString> Workspace::pinnedSessions() const {
+    QSet<QString> sessions;
+    for (const QString &id : m_pinned)
+        sessions.insert(sessionOfPin(id));
+    return sessions;
 }
 
 void Workspace::detachPinned(const QString &sessionId) {
@@ -900,17 +1109,110 @@ void Workspace::detachPinned(const QString &sessionId) {
         host->rex->call("session.detach", {{"session_id", sessionId}});
 }
 
-void Workspace::togglePinned(const QString &sessionId) {
-    if (m_pinned.removeAll(sessionId)) {
-        m_pinnedNames.remove(sessionId);
-        detachPinned(sessionId);
+void Workspace::togglePinned(const QString &id) {
+    if (m_pinned.removeAll(id)) {
+        m_pinnedNames.remove(id);
+        for (const QVariant &pane : m_overviewCards.value(id).toMap().value("panes").toList())
+            for (const QPointer<BlockStream> &watch : QList(m_watches))
+                if (watch && watch->blockId() == pane.toMap().value("block_id").toString())
+                    finishWatch(watch);
+        // Another pin may be watching the same session.
+        if (const QString sessionId = sessionOfPin(id); !pinnedSessions().contains(sessionId))
+            detachPinned(sessionId);
     } else {
-        m_pinned.append(sessionId);
+        m_pinned.append(id);
     }
     QSettings().setValue("overview/pinned", m_pinned);
     QSettings().setValue("overview/names", m_pinnedNames);
     rebuildOverview();
+    layoutCards();
     emit pinnedChanged();
+}
+
+void Workspace::finishWatch(BlockStream *stream) {
+    if (auto *terminal = qobject_cast<TerminalItem *>(stream->parent()))
+        QObject::disconnect(terminal, nullptr, stream, nullptr);
+    m_watches.removeAll(stream);
+    stream->finish(!m_panes.contains(stream->blockId()));
+}
+
+QJsonObject Workspace::cardLayout() const {
+    return m_cardLayout.isEmpty() ? gridOf(m_pinned, m_area ? m_area->size() : QSizeF()) : m_cardLayout;
+}
+
+void Workspace::setCardLayout(const QJsonObject &layout) {
+    m_cardLayout = layout;
+    QSettings().setValue("overview/layout", layout.isEmpty() ? QByteArray() : QJsonDocument(layout).toJson(QJsonDocument::Compact));
+}
+
+void Workspace::layoutCards() {
+    if (!m_area || m_area->width() <= 0 || m_area->height() <= 0)
+        return;
+    const qreal w = m_area->width(), h = m_area->height();
+    const auto toPx = [w, h](const QRectF &r) { return QRectF(r.x() * w, r.y() * h, r.width() * w, r.height() * h); };
+    const QRectF whole(0, 0, 1, 1);
+    QList<QPair<QString, QRectF>> cards;
+    if (!m_cardLayout.isEmpty()) {
+        // Pins come and go; the rest of what you made stays.
+        QJsonObject layout = mapLeaves(m_cardLayout, [this](const QString &id) { return m_pinned.contains(id) ? leaf(id) : QJsonObject(); });
+        collectBlocks(withRects(layout, whole), cards);
+        for (const QString &id : std::as_const(m_pinned)) {
+            if (cards.size() < 2)
+                break;
+            if (std::any_of(cards.cbegin(), cards.cend(), [&id](const auto &card) { return card.first == id; }))
+                continue;
+            // A new card takes half of the largest one.
+            const auto [target, r] = *std::max_element(cards.cbegin(), cards.cend(), [](const auto &a, const auto &b) {
+                return a.second.width() * a.second.height() < b.second.width() * b.second.height();
+            });
+            const bool sideBySide = r.width() * w > r.height() * h * 1.6;
+            layout = mapLeaves(layout, [&, target = target](const QString &l) {
+                return l == target ? splitOf(sideBySide, 0.5, leaf(l), leaf(id)) : leaf(l);
+            });
+            cards.clear();
+            collectBlocks(withRects(layout, whole), cards);
+        }
+        if (cards.size() < 2)
+            layout = {};
+        if (layout != m_cardLayout)
+            setCardLayout(layout);
+        cards.clear();
+    }
+    const QJsonObject layout = withRects(cardLayout(), whole);
+    collectBlocks(layout, cards);
+    QVariantList slotList, dividers;
+    for (const auto &[id, r] : std::as_const(cards)) {
+        const QRectF px = snapped(withGaps(toPx(r), r));
+        slotList.append(QVariantMap{{"block_id", id}, {"x", px.x()}, {"y", px.y()}, {"width", px.width()},
+                                    {"height", px.height()}, {"z", 0}});
+    }
+    addDividers(dividers, layout, toPx, 1);
+    m_placedCards = cards;
+    if (slotList == m_cardSlots && dividers == m_cardDividers)
+        return;
+    m_cardSlots = slotList;
+    m_cardDividers = dividers;
+    emit cardSlotsChanged();
+}
+
+void Workspace::dropCard(const QString &pin, const QString &target, const QString &zone) {
+    if (pin == target || !m_pinned.contains(pin) || !m_pinned.contains(target))
+        return;
+    setCardLayout(withMoved(cardLayout(), pin, target, zone));
+    layoutCards();
+}
+
+void Workspace::resizeCards(const QString &before, const QString &after, qreal ratio) {
+    setCardLayout(withRatio(cardLayout(), before, after, qBound(0.1, ratio, 0.9)));
+    layoutCards();
+}
+
+void Workspace::arrangeCard(const QString &pin, const QString &action) {
+    const QString dir = action.section('.', 2);
+    if (action.startsWith("pane.move."))
+        return dropCard(pin, cardNeighbor(pin, dir), "center");
+    if (const auto pick = borderToMove(withRects(cardLayout(), QRectF(0, 0, 1, 1)), pin, dir))
+        resizeCards(pick->before, pick->after, pick->ratio + (dir == "right" || dir == "down" ? 0.05 : -0.05));
 }
 
 QString Workspace::cardInUse() const {
@@ -920,13 +1222,16 @@ QString Workspace::cardInUse() const {
     return {};
 }
 
+bool Workspace::onCard(const QString &blockId) const {
+    return std::any_of(m_watches.cbegin(), m_watches.cend(),
+                       [&blockId](const auto &watch) { return watch && watch->blockId() == blockId; });
+}
+
 bool Workspace::onScreen(const QString &blockId) const {
     if (!m_area || !m_area->window() || !m_area->window()->isActive())
         return false;
     const Pane pane = m_panes.value(blockId);
-    return (pane.terminal && pane.terminal->isVisible()) ||
-           std::any_of(m_watches.cbegin(), m_watches.cend(),
-                       [&blockId](const auto &watch) { return watch && watch->blockId() == blockId; });
+    return (pane.terminal && pane.terminal->isVisible()) || onCard(blockId);
 }
 
 void Workspace::watchPane(QQuickItem *item, const QString &sessionId, const QString &blockId) {
@@ -938,18 +1243,20 @@ void Workspace::watchPane(QQuickItem *item, const QString &sessionId, const QStr
     const bool typing = terminal->hasActiveFocus();
     if (typing)
         terminal->setFocus(false);
-    for (BlockStream *old : terminal->findChildren<BlockStream *>(Qt::FindDirectChildrenOnly)) {
-        QObject::disconnect(terminal, nullptr, old, nullptr);
-        old->finish();
-        m_watches.removeAll(old);
-    }
+    for (BlockStream *old : terminal->findChildren<BlockStream *>(Qt::FindDirectChildrenOnly))
+        finishWatch(old);
     m_watches.removeIf([](const QPointer<BlockStream> &watch) { return !watch; });
     Host *host = hostOf(sessionId);
     if (!host || blockId.isEmpty())
         return;
+    // The pane's own terminal is out of sight until the overview closes, and
+    // layoutPanes then starts its stream again.
+    if (const auto pane = m_panes.find(blockId); pane != m_panes.end() && pane->started) {
+        pane->stream->pause();
+        pane->started = false;
+    }
     // The terminal's child, so it goes when QML drops the card.
     auto *stream = new BlockStream(host->rex, sessionId, blockId, terminal, terminal);
-    stream->setWatching();
     stream->setTheme(m_theme->terminalTheme());
     m_watches.append(stream);
     terminal->setSelectionColor(QColor(m_theme->surface()));
@@ -972,6 +1279,8 @@ void Workspace::watchPane(QQuickItem *item, const QString &sessionId, const QStr
         if (m_bells.remove(blockId))
             rebuildSessions();
         markSeen();
+        if (inUse())
+            takeBack();
     });
     connect(terminal, &TerminalItem::clicked, stream, [this, blockId, stream](int column, int row, const QString &mods) {
         m_clickedAt.insert(blockId, QDateTime::currentMSecsSinceEpoch());
@@ -983,10 +1292,10 @@ void Workspace::watchPane(QQuickItem *item, const QString &sessionId, const QStr
     });
     connect(stream, &BlockStream::uploadFailed, this, &Workspace::flashStatus);
     // A stream needs the session attached; attaching again changes nothing.
-    auto open = [rex = host->rex, sessionId, stream = QPointer<BlockStream>(stream)] {
-        rex->call("session.attach", {{"session_id", sessionId}}, [stream](const QJsonObject &, const QJsonObject &error) {
+    auto open = [this, rex = host->rex, sessionId, stream = QPointer<BlockStream>(stream)] {
+        rex->call("session.attach", {{"session_id", sessionId}}, [this, stream](const QJsonObject &, const QJsonObject &error) {
             if (stream && error.isEmpty())
-                stream->start();
+                stream->start(inUse());
         });
     };
     // 4000 is a pane that closed, which the next view shows. Anything else,
@@ -1189,7 +1498,10 @@ void Workspace::setPaneArea(QQuickItem *area) {
     }
     connect(area, &QQuickItem::widthChanged, this, &Workspace::layoutPanes);
     connect(area, &QQuickItem::heightChanged, this, &Workspace::layoutPanes);
+    connect(area, &QQuickItem::widthChanged, this, &Workspace::layoutCards);
+    connect(area, &QQuickItem::heightChanged, this, &Workspace::layoutCards);
     layoutPanes();
+    layoutCards();
 }
 
 bool Workspace::inUse() const {
@@ -1210,6 +1522,9 @@ void Workspace::takeBack() {
             pane.stream->claim();
         }
     }
+    for (const QPointer<BlockStream> &watch : std::as_const(m_watches))
+        if (watch && m_lent.remove(watch->blockId()))
+            watch->claim();
 }
 
 bool Workspace::eventFilter(QObject *watched, QEvent *event) {
@@ -1281,7 +1596,7 @@ void Workspace::showSession(QString sessionId) {
         return;
     closeAllPanes();
     // The overview may be watching the session left; closing it detaches.
-    if (m_rex && !m_sessionId.isEmpty() && !(m_overview && m_pinned.contains(m_sessionId)))
+    if (m_rex && !m_sessionId.isEmpty() && !(m_overview && pinnedSessions().contains(m_sessionId)))
         m_rex->call("session.detach", {{"session_id", m_sessionId}});
     m_host = host;
     m_rex = host->rex;
@@ -1496,8 +1811,8 @@ void Workspace::onEvent(Host *host, const QJsonObject &event) {
             const QJsonObject change = inner.value("payload").toObject();
             const QString blockId = change.value("block_id").toString();
             const QString owner = change.value("owner").toString();
-            if (host == m_host && payload.value("session_id").toString() == m_sessionId && !owner.isEmpty() &&
-                owner != host->rex->clientId())
+            const bool shown = (host == m_host && payload.value("session_id").toString() == m_sessionId) || onCard(blockId);
+            if (shown && !owner.isEmpty() && owner != host->rex->clientId())
                 m_lent.insert(blockId);
             else
                 m_lent.remove(blockId);
@@ -1628,6 +1943,7 @@ void Workspace::applyView(const QJsonObject &view) {
             }
     // An empty session says so in the middle of the window, with a New Tab button.
     emit viewChanged();
+    rebuildOverview();
     layoutPanes();
     markSeen();
 }
@@ -1658,22 +1974,6 @@ void Workspace::layoutPanes() {
     QVariantList frames, minimized, dividers;
     m_placed.clear();
     m_layerPanes.clear();
-    // A split's divider in pixels: `toPx` maps window fractions into the
-    // layer's area, which differs for floating layers.
-    auto addDividers = [&](const QJsonObject &layout, std::function<QRectF(const QRectF &)> toPx, qreal z) {
-        QList<Split> splits;
-        collectSplits(layout, splits);
-        for (const Split &sp : std::as_const(splits)) {
-            const QRectF px = toPx(sp.rect);
-            const qreal at = sp.sideBySide ? px.x() + px.width() * sp.ratio : px.y() + px.height() * sp.ratio;
-            dividers.append(QVariantMap{{"vertical", sp.sideBySide}, {"at", at},
-                                        {"from", sp.sideBySide ? px.y() : px.x()},
-                                        {"length", sp.sideBySide ? px.height() : px.width()},
-                                        {"start", sp.sideBySide ? px.x() : px.y()},
-                                        {"size", sp.sideBySide ? px.width() : px.height()},
-                                        {"z", z}, {"before", sp.before}, {"after", sp.after}});
-        }
-    };
 
     const QString zoomed = active.value("zoomed_block_id").toString();
     if (!zoomed.isEmpty()) {
@@ -1686,7 +1986,7 @@ void Workspace::layoutPanes() {
             QList<QPair<QString, QRectF>> blocks;
             collectBlocks(layer.value("layout").toObject(), blocks);
             if (layer.value("kind").toString() == "tiled") {
-                addDividers(layer.value("layout").toObject(), [w, h](const QRectF &r) {
+                addDividers(dividers, layer.value("layout").toObject(), [w, h](const QRectF &r) {
                     return QRectF(r.x() * w, r.y() * h, r.width() * w, r.height() * h);
                 }, 0.8);
                 for (const auto &[blockId, r] : std::as_const(blocks)) {
@@ -1708,7 +2008,7 @@ void Workspace::layoutPanes() {
             const QRectF bounds(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
             const QRectF frame = snapped(QRectF(bounds.x() * w, bounds.y() * h, bounds.width() * w, bounds.height() * h));
             const QRectF inner = frame.adjusted(kFrame, kTitleBar, -kFrame, -kFrame);
-            addDividers(layer.value("layout").toObject(), [bounds, inner](const QRectF &r) {
+            addDividers(dividers, layer.value("layout").toObject(), [bounds, inner](const QRectF &r) {
                 return QRectF(inner.x() + (r.x() - bounds.x()) / bounds.width() * inner.width(),
                               inner.y() + (r.y() - bounds.y()) / bounds.height() * inner.height(),
                               r.width() / bounds.width() * inner.width(), r.height() / bounds.height() * inner.height());
@@ -1892,7 +2192,7 @@ void Workspace::layoutPanes() {
         }
         // Start after the first size is set, so the pty is claimed at the
         // size this pane really has.
-        if (!pane.started) {
+        if (!pane.started && !onCard(blockId)) {
             pane.started = true;
             pane.stream->start(inUse());
         }
@@ -1958,7 +2258,11 @@ QJsonObject Workspace::layerOf(const QString &blockId) const {
 void Workspace::closePane(const QString &blockId) {
     const Pane pane = m_panes.take(blockId);
     if (pane.stream) {
-        pane.stream->stop();
+        // On an overview card, the card keeps the block.
+        if (onCard(blockId))
+            pane.stream->pause();
+        else
+            pane.stream->stop();
         pane.stream->deleteLater();
     }
     if (pane.terminal)
@@ -2265,7 +2569,8 @@ QVariantList Workspace::actions() const {
         {"palette", QT_TR_NOOP("Command Palette…"), "Ctrl+Shift+P"},
         {"session.switch", QT_TR_NOOP("Change Session…"), "Ctrl+Shift+K"},
         {"activity", QT_TR_NOOP("Agent Activity…"), "Ctrl+Shift+A"},
-        {"overview", QT_TR_NOOP("Overview of Pinned Sessions"), "Ctrl+Shift+G"},
+        {"overview", QT_TR_NOOP("Overview of Pinned Tabs and Sessions"), "Ctrl+Shift+G"},
+        {"tab.pin", QT_TR_NOOP("Pin Tab to Overview, or Unpin"), ""},
         {"session.pin", QT_TR_NOOP("Pin Session to Overview, or Unpin"), ""},
         {"session.new", QT_TR_NOOP("New Session"), "Ctrl+Shift+N"},
         {"session.next", QT_TR_NOOP("Next Session"), "Ctrl+Shift+Down"},
@@ -2546,9 +2851,9 @@ void Workspace::withNewShell(std::function<void(const QJsonObject &)> then, cons
     });
 }
 
-QString Workspace::neighbor(const QString &blockId, const QString &direction) const {
+static QString neighborIn(const QList<QPair<QString, QRectF>> &placed, const QString &blockId, const QString &direction) {
     QRectF from;
-    for (const auto &[id, r] : m_placed)
+    for (const auto &[id, r] : placed)
         if (id == blockId)
             from = r;
     if (from.isNull())
@@ -2557,7 +2862,7 @@ QString Workspace::neighbor(const QString &blockId, const QString &direction) co
     constexpr qreal eps = 0.01;
     QString best;
     qreal bestOverlap = 0;
-    for (const auto &[id, r] : m_placed) {
+    for (const auto &[id, r] : placed) {
         if (id == blockId)
             continue;
         qreal overlap = 0;
@@ -2577,6 +2882,14 @@ QString Workspace::neighbor(const QString &blockId, const QString &direction) co
     return best;
 }
 
+QString Workspace::neighbor(const QString &blockId, const QString &direction) const {
+    return neighborIn(m_placed, blockId, direction);
+}
+
+QString Workspace::cardNeighbor(const QString &pin, const QString &direction) const {
+    return neighborIn(m_placedCards, pin, direction);
+}
+
 void Workspace::perform(const QString &id, const QVariant &arg) {
     // Settings of orex itself, so they work with no session at all.
     if (id == "font.bigger" || id == "font.smaller" || id == "font.reset") {
@@ -2592,10 +2905,11 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
     // The rest act on what's behind the overview, so show that first.
     if (m_overview && id != "session.new" && id != "undo.close")
         return setOverview(false);
-    if (id == "session.pin") {
-        if (!m_sessionId.isEmpty()) {
-            togglePinned(m_sessionId);
-            flashStatus(m_pinned.contains(m_sessionId) ? tr("Pinned to the overview") : tr("Unpinned from the overview"));
+    if (id == "session.pin" || id == "tab.pin") {
+        const QString pin = id == "tab.pin" ? activeWindow() : m_sessionId;
+        if (!pin.isEmpty()) {
+            togglePinned(pin);
+            flashStatus(m_pinned.contains(pin) ? tr("Pinned to the overview") : tr("Unpinned from the overview"));
         }
         return;
     }
@@ -2698,36 +3012,9 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
         if (!other.isEmpty())
             call("session.swap_blocks", {{"session_id", session}, {"block_id", block}, {"other_block_id", other}});
     } else if (id.startsWith("pane.resize.")) {
-        // The pane's border on that side moves that way, or at the edge of
-        // the window the border on its other side does, as in tmux.
         const QString dir = id.section('.', 2);
-        const bool sideBySide = dir == "left" || dir == "right";
         const bool forward = dir == "right" || dir == "down";
-        const QJsonObject layout = layerOf(block).value("layout").toObject();
-        QList<QPair<QString, QRectF>> blocks;
-        collectBlocks(layout, blocks);
-        QRectF r;
-        for (const auto &[b, rect] : std::as_const(blocks))
-            if (b == block)
-                r = rect;
-        const qreal mid = sideBySide ? r.center().y() : r.center().x();
-        const qreal ahead = sideBySide ? (forward ? r.right() : r.left()) : (forward ? r.bottom() : r.top());
-        const qreal behind = sideBySide ? (forward ? r.left() : r.right()) : (forward ? r.top() : r.bottom());
-        QList<Split> splits;
-        collectSplits(layout, splits);
-        const Split *pick = nullptr;
-        for (const Split &sp : std::as_const(splits)) {
-            const qreal at = sideBySide ? sp.rect.x() + sp.rect.width() * sp.ratio : sp.rect.y() + sp.rect.height() * sp.ratio;
-            const bool spans = sideBySide ? sp.rect.top() <= mid && mid <= sp.rect.bottom()
-                                          : sp.rect.left() <= mid && mid <= sp.rect.right();
-            if (sp.sideBySide != sideBySide || !spans)
-                continue;
-            if (qAbs(at - ahead) < 0.01)
-                pick = &sp;
-            else if (!pick && qAbs(at - behind) < 0.01)
-                pick = &sp;
-        }
-        if (pick) {
+        if (const auto pick = borderToMove(layerOf(block).value("layout").toObject(), block, dir)) {
             // A held key repeats faster than the server answers, so a press
             // goes on from the ratio the one before it asked for.
             const QString split = pick->before + pick->after;
@@ -2737,7 +3024,7 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
             // ponytail: 5% of the split a press; a Settings value if that's too coarse.
             const qreal ratio = qBound(0.1, from + (forward ? 0.05 : -0.05), 0.9);
             m_lastResize.insert(split, {ratio, now});
-            resizeSplit(pick->before, pick->after, sideBySide, ratio);
+            resizeSplit(pick->before, pick->after, pick->sideBySide, ratio);
         }
     } else if (id == "pane.float") {
         const QJsonObject layer = layerOf(block);

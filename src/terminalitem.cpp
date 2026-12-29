@@ -292,23 +292,10 @@ struct TerminalItem::Private {
     static void onRenderHold(GhosttyTerminal terminal, void *userdata, bool held);
     void installCallbacks();
     void endHold();
-    void setupFont(qreal points);
+    void setupFont();
     // Recomputes the cols and rows that fit, and announces a change.
     void refit(TerminalItem *q);
     qreal pointSize = 12;
-    bool preview = false;
-    // Picks the preview's text size for the item's width and the terminal's.
-    void fitPreview();
-    // The terminal's row at the preview's top edge: the one that keeps the
-    // cursor in view (follow), or where scrolling put it (panned).
-    int top = 0;
-    int follow = 0;
-    bool panned = false;
-    QSize ptyCell;
-    // How many of the terminal's rows don't fit the preview's height.
-    int hiddenRows() const;
-    // A point of the item as one on the terminal's screen.
-    QPointF onGrid(QPointF pos) const { return pos + QPointF(0, top * cellHeight); }
     void scheduleRepaint();
     void resetBlink();
     void readCell(int x, const GhosttyRenderStateColors &colors, int selStart, int selEnd);
@@ -383,10 +370,10 @@ void TerminalItem::Private::endHold()
     scheduleRepaint();
 }
 
-void TerminalItem::Private::setupFont(qreal points)
+void TerminalItem::Private::setupFont()
 {
     QFont base = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    base.setPointSizeF(points);
+    base.setPointSizeF(pointSize);
     base.setKerning(false);
 
     // The grid uses whole pixels so that cell backgrounds meet without seams,
@@ -712,18 +699,6 @@ void TerminalItem::Private::sendMouse(GhosttyMouseAction action, GhosttyMouseBut
     size.screen_height = uint32_t(qMax(1.0, q->height()));
     size.cell_width = uint32_t(cellWidth);
     size.cell_height = uint32_t(cellHeight);
-    if (preview) {
-        uint16_t cols = 0;
-        uint16_t rows = 0;
-        ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_COLS, &cols);
-        ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
-        const QSize cell = ptyCell.isEmpty() ? QSize(cellWidth, cellHeight) : ptyCell;
-        pos = QPointF(pos.x() * cell.width() / cellWidth, pos.y() * cell.height() / cellHeight);
-        size.screen_width = uint32_t(cols * cell.width());
-        size.screen_height = uint32_t(rows * cell.height());
-        size.cell_width = uint32_t(cell.width());
-        size.cell_height = uint32_t(cell.height());
-    }
     ghostty_mouse_encoder_set(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
     ghostty_mouse_encoder_set(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyPressed);
     const bool trackLastCell = true;
@@ -745,17 +720,6 @@ void TerminalItem::Private::sendMouse(GhosttyMouseAction action, GhosttyMouseBut
 
 void TerminalItem::Private::scrollViewport(intptr_t rows)
 {
-    // Up through the rows a preview hides before the scrollback, and back
-    // down in the opposite order.
-    if (const int hidden = hiddenRows()) {
-        GhosttyTerminalScrollbar bar{};
-        ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar);
-        const intptr_t below = intptr_t(bar.total) - intptr_t(bar.len) - intptr_t(bar.offset);
-        const intptr_t scroll = rows < 0 ? qMin<intptr_t>(0, rows + top) : qMin(rows, below);
-        top = qBound(0, int(top + rows - scroll), hidden);
-        panned = rows < 0 || scroll < below || top < follow;
-        rows = scroll;
-    }
     GhosttyTerminalScrollViewport scroll{};
     scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
     scroll.value.delta = rows;
@@ -766,8 +730,6 @@ void TerminalItem::Private::scrollViewport(intptr_t rows)
 
 void TerminalItem::Private::scrollToBottom()
 {
-    if (std::exchange(panned, false))
-        scheduleRepaint();
     bool atBottom = true;
     ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, &atBottom);
     if (atBottom)
@@ -801,10 +763,6 @@ void TerminalItem::Private::dragBar(qreal y, qreal height)
     scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
     scroll.value.row = size_t(qRound64(f * qreal(bar.total - bar.len)));
     ghostty_terminal_scroll_viewport(term, scroll);
-    if (preview) {
-        top = qRound(f * hiddenRows());
-        panned = f < 1;
-    }
     endHold();
     scheduleRepaint();
 }
@@ -1037,7 +995,7 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     ghostty_selection_gesture_event_new(nullptr, &d->gesturePress, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS);
     ghostty_selection_gesture_event_new(nullptr, &d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
     ghostty_selection_gesture_event_new(nullptr, &d->gestureRelease, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
-    d->setupFont(d->pointSize);
+    d->setupFont();
 
     d->holdTimer.setSingleShot(true);
     d->holdTimer.setInterval(1000);
@@ -1162,7 +1120,6 @@ bool TerminalItem::restoreSnapshot(const QByteArray &snapshot)
     ghostty_terminal_free(d->term);
     d->term = restored;
     d->installCallbacks();
-    d->fitPreview();
 
     // The caller can't know where the snapshot ends without decoding it, so
     // any live bytes that came in the same buffer are applied here.
@@ -1190,7 +1147,6 @@ void TerminalItem::resizeGrid(int cols, int rows)
         return;
     ghostty_terminal_resize(d->term, uint16_t(cols), uint16_t(rows), uint32_t(d->cellWidth),
                             uint32_t(d->cellHeight));
-    d->fitPreview();
     d->scheduleRepaint();
 }
 
@@ -1254,19 +1210,6 @@ void TerminalItem::paint(QPainter *painter)
     const QColor defaultFg = toColor(colors.foreground);
     const QColor defaultBg = toColor(colors.background);
     painter->fillRect(QRectF(0, 0, width(), height()), defaultBg);
-    if (d->preview) {
-        // A few rows below the cursor show too: agents keep their status
-        // lines under the prompt.
-        uint16_t rows = 0;
-        ghostty_terminal_get(d->term, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
-        const int hidden = d->hiddenRows();
-        const int last = cursor.viewport_has_value ? cursor.viewport_y + 6 : rows;
-        d->follow = qBound(0, last - (rows - hidden), hidden);
-        d->top = d->panned ? qMin(d->top, hidden) : d->follow;
-        painter->translate(0, -d->top * d->cellHeight);
-    } else {
-        d->top = 0;
-    }
 
     d->readPlacements();
     d->drawPlacements(painter, false);
@@ -1325,7 +1268,7 @@ void TerminalItem::paint(QPainter *painter)
     bool atBottom = true;
     ghostty_terminal_get(d->term, GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, &atBottom);
     if (!atBottom || d->barHover || d->barDrag) {
-        const QRectF thumb = d->barThumb(width(), height()).translated(0, d->top * ch);
+        const QRectF thumb = d->barThumb(width(), height());
         if (!thumb.isEmpty()) {
             QColor c = defaultFg;
             c.setAlphaF(d->barDrag || d->barHover ? 0.55 : 0.3);
@@ -1477,7 +1420,7 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
         uint16_t y = 0;
         ghostty_terminal_get(d->term, GHOSTTY_TERMINAL_DATA_CURSOR_X, &x);
         ghostty_terminal_get(d->term, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &y);
-        return QRectF(x * d->cellWidth, (y - d->top) * d->cellHeight, d->cellWidth, d->cellHeight);
+        return QRectF(x * d->cellWidth, y * d->cellHeight, d->cellWidth, d->cellHeight);
     }
     case Qt::ImFont:
         return d->fonts[0];
@@ -1496,60 +1439,7 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
 void TerminalItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
     QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
-    d->fitPreview();
     d->refit(this);
-}
-
-void TerminalItem::Private::fitPreview()
-{
-    if (!preview || q->width() <= 0)
-        return;
-    uint16_t cols = 0;
-    uint16_t rows = 0;
-    ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_COLS, &cols);
-    ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
-    // Below 7 points text is a texture, so a wider terminal loses its right
-    // end instead, where programs rarely write.
-    const QSize before(cellWidth, cellHeight);
-    for (qreal points = pointSize; ; points -= 0.5) {
-        setupFont(points);
-        if (cols * cellWidth <= q->width() || points <= 7)
-            break;
-    }
-    // Images are placed by the cell's size.
-    if (cols > 0 && rows > 0 && QSize(cellWidth, cellHeight) != before)
-        ghostty_terminal_resize(term, cols, rows, uint32_t(cellWidth), uint32_t(cellHeight));
-    scheduleRepaint();
-}
-
-int TerminalItem::Private::hiddenRows() const
-{
-    if (!preview)
-        return 0;
-    uint16_t rows = 0;
-    ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
-    return qMax(0, rows - qMax(1, qFloor(q->height() / cellHeight)));
-}
-
-void TerminalItem::setPtyCell(QSize cell)
-{
-    d->ptyCell = cell;
-}
-
-bool TerminalItem::preview() const
-{
-    return d->preview;
-}
-
-void TerminalItem::setPreview(bool on)
-{
-    if (on == d->preview)
-        return;
-    d->preview = on;
-    d->setupFont(d->pointSize);
-    d->fitPreview();
-    update();
-    emit previewChanged();
 }
 
 void TerminalItem::Private::refit(TerminalItem *q)
@@ -1574,8 +1464,7 @@ void TerminalItem::setFontSize(qreal points)
     if (qFuzzyCompare(points, d->pointSize))
         return;
     d->pointSize = points;
-    d->setupFont(points);
-    d->fitPreview();
+    d->setupFont();
     // New cells change how many fit; the server's resize message then
     // brings the local terminal to the same size. The server wants the new
     // cell size even if the same number fit.
@@ -1608,18 +1497,17 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
     m_mouseHeld = true;
     forceActiveFocus(Qt::MouseFocusReason);
     event->accept();
-    const QPointF at = event->position();
-    const QPointF pos = d->onGrid(at);
+    const QPointF pos = event->position();
     // A right click always opens orex's menu, even over a program that takes
     // the mouse: Claude Code turns mouse reporting on but has no use for it.
     if (event->button() == Qt::RightButton && !d->pressReported) {
-        emit contextMenuRequested(at);
+        emit contextMenuRequested(pos);
         return;
     }
-    if (event->button() == Qt::LeftButton && !d->pressReported && at.x() >= width() - Private::kBarZone &&
+    if (event->button() == Qt::LeftButton && !d->pressReported && pos.x() >= width() - Private::kBarZone &&
         !d->barThumb(width(), height()).isEmpty()) {
         d->barDrag = true;
-        d->dragBar(at.y(), height());
+        d->dragBar(pos.y(), height());
         return;
     }
     if (event->button() == Qt::LeftButton && m_dragSource) {
@@ -1666,9 +1554,9 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
 void TerminalItem::mouseMoveEvent(QMouseEvent *event)
 {
     event->accept();
-    const QPointF pos = d->onGrid(event->position());
+    const QPointF pos = event->position();
     if (d->barDrag) {
-        d->dragBar(event->position().y(), height());
+        d->dragBar(pos.y(), height());
         return;
     }
     if ((event->buttons() & Qt::LeftButton) && !m_dragItems.isEmpty() &&
@@ -1695,8 +1583,7 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
         return;
     uint16_t cols = 0;
     ghostty_terminal_get(d->term, GHOSTTY_TERMINAL_DATA_COLS, &cols);
-    GhosttySelectionGestureGeometry geometry{cols, uint32_t(d->cellWidth), 0,
-                                             uint32_t(qMax(1.0, height() + d->hiddenRows() * d->cellHeight))};
+    GhosttySelectionGestureGeometry geometry{cols, uint32_t(d->cellWidth), 0, uint32_t(qMax(1.0, height()))};
     const GhosttySurfacePosition surface{pos.x(), pos.y()};
     ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
     ghostty_selection_gesture_event_set(d->gestureDrag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &surface);
@@ -1756,17 +1643,17 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
         update();
         return;
     }
-    const QPointF pos = d->onGrid(event->position());
     if (d->pressReported) {
         const bool stillPressed = event->buttons() != Qt::NoButton;
-        d->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, mapButton(event->button()), event->modifiers(), pos, stillPressed);
+        d->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, mapButton(event->button()), event->modifiers(), event->position(),
+                     stillPressed);
         d->pressReported = stillPressed;
         return;
     }
     if (event->button() != Qt::LeftButton)
         return;
     GhosttyGridRef ref;
-    const bool onCell = d->gridRefAt(pos, &ref);
+    const bool onCell = d->gridRefAt(event->position(), &ref);
     ghostty_selection_gesture_event_set(d->gestureRelease, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF,
                                         onCell ? &ref : nullptr);
     ghostty_selection_gesture_event(d->gesture, d->term, d->gestureRelease, nullptr);
@@ -1780,7 +1667,8 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
     // A click on a file path an agent printed opens that file. It's read from
     // the screen as drawn, so it works while scrolled back too.
     if (onCell && !d->hasSelection) {
-        const QString path = d->pathAt(qFloor(pos.x() / d->cellWidth), qFloor(pos.y() / d->cellHeight), nullptr);
+        const QString path = d->pathAt(qFloor(event->position().x() / d->cellWidth),
+                                       qFloor(event->position().y() / d->cellHeight), nullptr);
         if (!path.isEmpty()) {
             emit pathClicked(path, event->modifiers() & Qt::ControlModifier);
             return;
@@ -1799,7 +1687,8 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
         if (m & Qt::ControlModifier) mods << QStringLiteral("ctrl");
         if (m & Qt::AltModifier) mods << QStringLiteral("alt");
         if (m & Qt::MetaModifier) mods << QStringLiteral("super");
-        emit clicked(qFloor(pos.x() / d->cellWidth), qFloor(pos.y() / d->cellHeight), mods.join('+'));
+        emit clicked(qFloor(event->position().x() / d->cellWidth), qFloor(event->position().y() / d->cellHeight),
+                     mods.join('+'));
     }
 }
 
@@ -1814,8 +1703,7 @@ void TerminalItem::dragEnterEvent(QDragEnterEvent *event)
 
 void TerminalItem::dropEvent(QDropEvent *event)
 {
-    const QPointF pos = d->onGrid(event->position());
-    const QPoint cell(qFloor(pos.x() / d->cellWidth), qFloor(pos.y() / d->cellHeight));
+    const QPoint cell(qFloor(event->position().x() / d->cellWidth), qFloor(event->position().y() / d->cellHeight));
     // From another pane of orex: Rex items, which can come from any machine,
     // rather than the local files the drag also offers to other apps.
     if (event->mimeData()->hasFormat(kItemsMime)) {
@@ -1831,7 +1719,8 @@ void TerminalItem::dropEvent(QDropEvent *event)
         return;
     event->acceptProposedAction();
     forceActiveFocus(Qt::OtherFocusReason);
-    emit filesDropped(paths, cell);
+    emit filesDropped(paths, QPoint(qFloor(event->position().x() / d->cellWidth),
+                                    qFloor(event->position().y() / d->cellHeight)));
 }
 
 // Qt sends this after the second press of a double click, which the gesture
@@ -1857,8 +1746,7 @@ void TerminalItem::hoverLeaveEvent(QHoverEvent *event)
 
 void TerminalItem::hoverMoveEvent(QHoverEvent *event)
 {
-    const QPointF pos = d->onGrid(event->position());
-    d->updateHover(pos);
+    d->updateHover(event->position());
     const bool barHover = event->position().x() >= width() - Private::kBarZone;
     if (barHover != d->barHover) {
         d->barHover = barHover;
@@ -1867,7 +1755,8 @@ void TerminalItem::hoverMoveEvent(QHoverEvent *event)
     // Only any-event tracking reports motion without a button; the encoder
     // drops it for the other modes.
     if (!d->pressReported && d->mouseTracking(event->modifiers()))
-        d->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, event->modifiers(), pos, false);
+        d->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, event->modifiers(), event->position(),
+                     false);
     event->accept();
 }
 
@@ -1886,7 +1775,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
         // The wheel is reported as presses of buttons 4 (up) and 5 (down).
         const GhosttyMouseButton button = notches > 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE;
         for (int i = 0; i < qAbs(notches); ++i)
-            d->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, button, event->modifiers(), d->onGrid(event->position()), false);
+            d->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, button, event->modifiers(), event->position(), false);
         return;
     }
 

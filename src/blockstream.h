@@ -35,12 +35,13 @@ public:
     // it only gets a block nobody has, and one in use elsewhere stays there.
     void start(bool take = false);
     void stop();
-    // Stops and deletes the stream, once what was typed has been sent.
-    void finish();
-    // Before start(): shows the block and types into it, as the overview's
-    // cards do, but never claims, sizes, or colors it, so the block stays as
-    // it is wherever it's in use.
-    void setWatching() { m_watching = true; }
+    // Stops streaming but stays the block's owner, until start(). A client
+    // gets one stream of a block at a time, so a pane out of sight lends its
+    // own to an overview card.
+    void pause();
+    // Stops, or pauses unless `release`, and deletes the stream once what was
+    // typed has been sent.
+    void finish(bool release);
     // Becomes the block's owner, so the pty takes this pane's size and colors.
     // The Mac app and orex on another computer take blocks while you use them
     // there, so orex claims them when you come back to it. Without `take` it
@@ -121,6 +122,8 @@ private:
     QList<Upload> m_uploads;
     int m_nextUpload = 1;
     QTimer m_uploadTick;  // coalesces progress into a few uploadsChanged a second
+    // Opens the block's stream from the beginning.
+    void open();
     void onBinary(const QByteArray &bytes);
     void onWelcome(const QByteArray &welcome);
     // After a drop: sends a RESUME on a new connection, again every so often
@@ -156,10 +159,11 @@ private:
     quint64 m_received = 0;     // stream bytes used, across every connection
     int m_holdMs = 0;           // how long the server keeps a dropped stream
     QElapsedTimer m_dropped;
+    QTimer m_busyTimer;         // tries again while our last stream of the block closes
+    int m_busyTries = 0;
     QTimer m_resumeTimer;
     bool m_stopped = false;
     bool m_ended = false;
-    bool m_watching = false;
     // ESC _ rex1;<nonce>; which starts every message Rex puts in the stream.
     QByteArray m_marker;
     QByteArray m_buffer;

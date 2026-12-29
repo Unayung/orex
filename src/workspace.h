@@ -113,17 +113,22 @@ class Workspace : public QObject {
     // code data URL); request (device_id, name, code) while a device waits
     // for an answer; paired (its name) once allowed; or problem.
     Q_PROPERTY(QVariantMap pairing READ pairing NOTIFY pairingChanged)
-    // The overview: the sessions pinned to it, from any host, each on a card
-    // with a live picture of one of its panes. It covers the panes while on.
+    // The overview: the tabs and sessions pinned to it, from any host, each on a card
+    // with one of its panes, live. It covers the panes while on.
     Q_PROPERTY(bool overview READ overview WRITE setOverview NOTIFY overviewChanged)
-    // The pinned sessions' IDs, in the order they were pinned. Remembered.
+    // The pinned tabs' and sessions' IDs, in the order they were pinned. Remembered.
     Q_PROPERTY(QStringList pinned READ pinned NOTIFY pinnedChanged)
-    // What each pinned session's card shows, by session ID: label, host_label,
-    // status (its most urgent pane's), panes (block_id, title, icon, status,
-    // msg), front (the pane its active tab has in front), away (its machine
-    // is out of reach just now), and problem, set when the session can't be
-    // shown. Kept up only while the overview is on.
+    // What each pinned tab's or session's card shows, by its ID: label, host_label
+    // (where it is), session_id, tab (whether it's one), status (its most
+    // urgent pane's), panes (block_id, title, icon, status, msg), front (the
+    // pane it has in front), away (its machine is out of reach just now), and
+    // problem, set when it can't be shown. Kept up only while the overview is on.
     Q_PROPERTY(QVariantMap overviewCards READ overviewCards NOTIFY overviewCardsChanged)
+    // Where each card goes, and the borders between them to drag, in the same
+    // form as paneSlots and dividers, with the pin's ID for block_id. An even
+    // grid, until you move or resize a card; then that's remembered.
+    Q_PROPERTY(QVariantList cardSlots READ cardSlots NOTIFY cardSlotsChanged)
+    Q_PROPERTY(QVariantList cardDividers READ cardDividers NOTIFY cardSlotsChanged)
     Q_PROPERTY(QVariantList remoteHosts READ remoteHosts NOTIFY sessionsChanged)
     Q_PROPERTY(QVariantList mutedSessions READ mutedSessions NOTIFY sessionsChanged)
 
@@ -207,10 +212,19 @@ public:
     void setOverview(bool on);
     QStringList pinned() const { return m_pinned; }
     QVariantMap overviewCards() const { return m_overviewCards; }
-    // Pins a session to the overview, or takes it off.
-    Q_INVOKABLE void togglePinned(const QString &sessionId);
+    // Pins a tab or session to the overview, or takes it off.
+    Q_INVOKABLE void togglePinned(const QString &id);
+    QVariantList cardSlots() const { return m_cardSlots; }
+    QVariantList cardDividers() const { return m_cardDividers; }
+    // What dropPane and resizeSplit do for panes, for cards.
+    Q_INVOKABLE void dropCard(const QString &pin, const QString &target, const QString &zone);
+    Q_INVOKABLE void resizeCards(const QString &before, const QString &after, qreal ratio);
+    // Runs a pane.move or pane.resize action on a card.
+    Q_INVOKABLE void arrangeCard(const QString &pin, const QString &action);
+    // The card next to one, in a direction; empty at the edge.
+    Q_INVOKABLE QString cardNeighbor(const QString &pin, const QString &direction) const;
     // Connects an overview card's terminal to a pane, to show it and type in
-    // it. The pane keeps its size and colors, for wherever it's in use.
+    // it. The pane takes the card's size, by the same rules as in a tab.
     Q_INVOKABLE void watchPane(QQuickItem *terminal, const QString &sessionId, const QString &blockId);
     // Removes a host from this machine's host list, as `rex hosts remove`.
     Q_INVOKABLE void removeRemoteHost(const QString &hostKey);
@@ -333,6 +347,7 @@ signals:
     void overviewChanged();
     void pinnedChanged();
     void overviewCardsChanged();
+    void cardSlotsChanged();
 
 private:
     struct Host {
@@ -358,7 +373,7 @@ private:
         QPointer<TerminalItem> terminal;
         QPointer<PaneBorder> border;
         BlockStream *stream = nullptr;
-        bool started = false;
+        bool started = false;  // streaming, rather than new or lent to an overview card
     };
 
     Host *addHost(const QString &key, const QString &label, const QString &endpoint);
@@ -414,17 +429,31 @@ private:
     // the overview up.
     void showSession(QString sessionId);
     void rebuildOverview();
+    // The session a pin is, or its tab is in: empty for a tab not found.
+    QString sessionOfPin(const QString &id) const;
+    QSet<QString> pinnedSessions() const;
     // Lets go of a session the overview attached to, unless it's on screen.
     void detachPinned(const QString &sessionId);
     bool m_overview = false;
     QStringList m_pinned;
-    // Each pinned session's label, host, and host_label as last seen, for
-    // its card while its machine is away.
+    // Each pin's label, host, and host_label as last seen, for its card
+    // while its machine is away.
     QVariantMap m_pinnedNames;
     QVariantMap m_overviewCards;
     QList<QPointer<BlockStream>> m_watches;
+    // Ends a card's stream. A pane of the session on screen stays ours.
+    void finishWatch(BlockStream *stream);
+    void layoutCards();
+    // The cards' layout tree, as Rex's own layouts: the one you made, or the
+    // grid.
+    QJsonObject cardLayout() const;
+    void setCardLayout(const QJsonObject &layout);
+    QJsonObject m_cardLayout;  // the one you made, if any
+    QVariantList m_cardSlots, m_cardDividers;
+    QList<QPair<QString, QRectF>> m_placedCards;  // as m_placed
     // The pane being typed into on an overview card, if any.
     QString cardInUse() const;
+    bool onCard(const QString &blockId) const;
     // Whether you can see a pane now: in its tab or on an overview card, in
     // an orex that's the active window.
     bool onScreen(const QString &blockId) const;

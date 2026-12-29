@@ -24,12 +24,6 @@ class TerminalItem : public QQuickPaintedItem {
     // Whether a finished selection also goes to the clipboard; it always goes
     // to the primary selection.
     Q_PROPERTY(bool copyOnSelect MEMBER m_copyOnSelect)
-    // A picture of a terminal somebody else sizes: the text shrinks, down to
-    // what can still be read, until the terminal's width fits the item. When
-    // its height doesn't, the rows around the cursor show, where programs
-    // write, and scrolling up goes through the rest. fontSize is then the
-    // largest the text gets.
-    Q_PROPERTY(bool preview READ preview WRITE setPreview NOTIFY previewChanged)
 
 public:
     explicit TerminalItem(QQuickItem *parent = nullptr);
@@ -43,8 +37,6 @@ public:
     QColor selectionColor() const;
     qreal fontSize() const;
     void setFontSize(qreal points);
-    bool preview() const;
-    void setPreview(bool on);
     void setSelectionColor(const QColor &color);
 
     // Replaces the terminal with one restored from a Ghostty snapshot
@@ -57,9 +49,6 @@ public:
     // The size the program's pty really has. The server decides it, so the
     // local terminal follows this rather than the item's geometry.
     Q_INVOKABLE void resizeGrid(int cols, int rows);
-    // The pty's cell in pixels, for a preview: programs that ask for the
-    // mouse in pixels count in the pty's cells, not in the smaller ones here.
-    void setPtyCell(QSize cell);
 
     // For the pane's context menu.
     Q_INVOKABLE bool hasSelection() const;
@@ -97,7 +86,6 @@ signals:
     // A right click, at a point in the item, for the pane's context menu.
     void contextMenuRequested(QPointF position);
     void fontSizeChanged();
-    void previewChanged();
     // The pointer came into the pane, for focus that follows the mouse.
     void pointerEntered();
     // Bytes to send to the program: encoded keys, pastes, mouse reports.
