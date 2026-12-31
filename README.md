@@ -66,6 +66,7 @@ Ctrl+Shift+P lists every action with its key, so you can search for one.
 | Ctrl+Shift+] / Ctrl+Shift+[ | Next / previous tab |
 | Ctrl+Shift+Down / Ctrl+Shift+Up | Next / previous session |
 | Ctrl+Shift+1…9 | Go to session 1–9, numbered down the session switcher |
+| Ctrl+Shift+PageUp / Ctrl+Shift+PageDown | Move the tab left / right |
 | Ctrl+Shift+T / Ctrl+Shift+N | New tab / new session |
 | Ctrl+Shift+Z | Reopen the pane, tab, or session you just closed |
 | Ctrl+Shift+Left / Ctrl+Shift+Right | Back to the pane you were in before, in any tab or session, and forward again |
