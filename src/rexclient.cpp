@@ -175,7 +175,8 @@ void RexClient::openSsh(const QString &address) {
             const QString why = QString::fromLocal8Bit(ask->readAllStandardError()).trimmed();
             return fail(QStringLiteral("ssh %1: %2").arg(target, why.isEmpty() ? QStringLiteral("no Rex server there") : why));
         }
-        forward(remote.mid(7));
+        // A URL, so decoded: on macOS the path has "Application%20Support" in it.
+        forward(QUrl(remote).path());
     });
     ask->start("ssh", QStringList(common) << "-o" << "ClearAllForwardings=yes" << "--" << target
                << "sh -c 'PATH=\"$PATH:$HOME/.local/bin\"; case \"${REX_AUTOSTART-}\" in \"\"|1|t|T|true|TRUE|True) "
