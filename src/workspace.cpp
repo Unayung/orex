@@ -2583,6 +2583,8 @@ QVariantList Workspace::actions() const {
         {"tab.new", QT_TR_NOOP("New Tab"), "Ctrl+Shift+T"},
         {"tab.next", QT_TR_NOOP("Next Tab"), "Ctrl+Tab"},
         {"tab.previous", QT_TR_NOOP("Previous Tab"), "Ctrl+Shift+Tab"},
+        {"tab.move.left", QT_TR_NOOP("Move Tab Left"), "Ctrl+Shift+PgUp"},
+        {"tab.move.right", QT_TR_NOOP("Move Tab Right"), "Ctrl+Shift+PgDown"},
         {"tab.rename", QT_TR_NOOP("Rename Tab…"), ""},
         {"tab.close", QT_TR_NOOP("Close Tab"), ""},
         {"pane.split.right", QT_TR_NOOP("Split Pane Right"), "Ctrl+Shift+O"},
@@ -2969,6 +2971,22 @@ void Workspace::perform(const QString &id, const QVariant &arg) {
         const int index = arg.toInt() - 1;
         if (index >= 0 && index < list.size())
             selectWindow(list.at(index).toMap().value("window_id").toString());
+    } else if (id == "tab.move.left" || id == "tab.move.right") {
+        // Rex places a tab before another, or last when none is named. At
+        // either end there is nowhere further to go.
+        const QVariantList list = windows();
+        auto idAt = [&list](int i) { return list.at(i).toMap().value("window_id").toString(); };
+        int from = 0;
+        while (from < list.size() && idAt(from) != activeWindow())
+            ++from;
+        const int to = from + (id == "tab.move.left" ? -1 : 1);
+        if (from == list.size() || to < 0 || to >= list.size())
+            return;
+        QJsonObject move{{"session_id", session}, {"window_id", activeWindow()}};
+        const int before = to < from ? to : to + 1;
+        if (before < list.size())
+            move.insert("before_window_id", idAt(before));
+        call("session.move_window", move);
     } else if (id == "tab.rename") {
         call("session.set_window_label", {{"session_id", session}, {"window_id", activeWindow()}, {"label", arg.toString()}});
     } else if (id == "tab.close") {
