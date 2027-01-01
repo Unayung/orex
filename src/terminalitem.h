@@ -21,6 +21,8 @@ class TerminalItem : public QQuickPaintedItem {
     Q_PROPERTY(QColor selectionColor READ selectionColor WRITE setSelectionColor NOTIFY selectionColorChanged)
     // In points. Changing it refits the grid, which resizes the pty.
     Q_PROPERTY(qreal fontSize READ fontSize WRITE setFontSize NOTIFY fontSizeChanged)
+    // Multiplier on the font's natural height (1.0 = 100%). Changing it refits the grid.
+    Q_PROPERTY(qreal lineHeight READ lineHeight WRITE setLineHeight NOTIFY lineHeightChanged)
     // Whether a finished selection also goes to the clipboard; it always goes
     // to the primary selection.
     Q_PROPERTY(bool copyOnSelect MEMBER m_copyOnSelect)
@@ -37,6 +39,8 @@ public:
     QColor selectionColor() const;
     qreal fontSize() const;
     void setFontSize(qreal points);
+    qreal lineHeight() const;
+    void setLineHeight(qreal factor);
     void setSelectionColor(const QColor &color);
 
     // Replaces the terminal with one restored from a Ghostty snapshot
@@ -86,6 +90,7 @@ signals:
     // A right click, at a point in the item, for the pane's context menu.
     void contextMenuRequested(QPointF position);
     void fontSizeChanged();
+    void lineHeightChanged();
     // The pointer came into the pane, for focus that follows the mouse.
     void pointerEntered();
     // Bytes to send to the program: encoded keys, pastes, mouse reports.

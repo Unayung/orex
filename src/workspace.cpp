@@ -277,6 +277,7 @@ Workspace::Workspace(Theme *theme, QObject *parent) : QObject(parent), m_theme(t
     });
     m_focusFollowsMouse = QSettings().value("focusFollowsMouse", false).toBool();
     m_fontSize = QSettings().value("fontSize", 12.0).toDouble();
+    m_lineHeight = qBound<qreal>(1.0, QSettings().value("lineHeight", 1.0).toDouble(), 2.0);
     m_desktopNotifications = QSettings().value("desktopNotifications", true).toBool();
     m_copyOnSelect = QSettings().value("copyOnSelect", true).toBool();
     m_cursorThickness = QSettings().value("cursorThickness", 0).toInt();
@@ -2078,6 +2079,7 @@ void Workspace::layoutPanes() {
             pane.border = new PaneBorder(m_area);
             pane.terminal->setSelectionColor(QColor(m_theme->surface()));
             pane.terminal->setFontSize(m_fontSize);
+            pane.terminal->setLineHeight(m_lineHeight);
             pane.terminal->setProperty("copyOnSelect", m_copyOnSelect);
             pane.terminal->setLook(m_cursorThickness, m_roundCursor, m_boldIsBright);
             pane.stream = new BlockStream(m_rex, m_sessionId, blockId, pane.terminal, this);
@@ -2417,6 +2419,18 @@ void Workspace::setFontSize(qreal points) {
         if (pane.terminal)
             pane.terminal->setFontSize(points);
     emit fontSizeChanged();
+}
+
+void Workspace::setLineHeight(qreal factor) {
+    factor = qBound<qreal>(1.0, factor, 2.0);
+    if (qFuzzyCompare(factor, m_lineHeight))
+        return;
+    m_lineHeight = factor;
+    QSettings().setValue("lineHeight", factor);
+    for (const Pane &pane : std::as_const(m_panes))
+        if (pane.terminal)
+            pane.terminal->setLineHeight(factor);
+    emit lineHeightChanged();
 }
 
 // A hairline that shows on dark and light themes alike: a tenth of the text

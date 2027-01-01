@@ -296,6 +296,7 @@ struct TerminalItem::Private {
     // Recomputes the cols and rows that fit, and announces a change.
     void refit(TerminalItem *q);
     qreal pointSize = 12;
+    qreal lineHeight = 1.0;
     void scheduleRepaint();
     void resetBlink();
     void readCell(int x, const GhosttyRenderStateColors &colors, int selStart, int selEnd);
@@ -381,7 +382,7 @@ void TerminalItem::Private::setupFont()
     // the difference, so a run of ASCII drawn in one call lands on the grid.
     const QFontMetricsF fm(base);
     cellWidth = qMax(1, qCeil(fm.horizontalAdvance(QLatin1Char('M'))));
-    cellHeight = qMax(1, qCeil(fm.height()));
+    cellHeight = qMax(1, qCeil(fm.height() * lineHeight));
     baseline = fm.ascent() + (cellHeight - fm.height()) / 2;
     underlineOffset = fm.underlinePos();
     strikeOffset = -fm.strikeOutPos();
@@ -1472,6 +1473,24 @@ void TerminalItem::setFontSize(qreal points)
     d->refit(this);
     update();
     emit fontSizeChanged();
+}
+
+qreal TerminalItem::lineHeight() const
+{
+    return d->lineHeight;
+}
+
+void TerminalItem::setLineHeight(qreal factor)
+{
+    factor = qBound<qreal>(1.0, factor, 2.0);
+    if (qFuzzyCompare(factor, d->lineHeight))
+        return;
+    d->lineHeight = factor;
+    d->setupFont();
+    d->fitCols = 0;
+    d->refit(this);
+    update();
+    emit lineHeightChanged();
 }
 
 void TerminalItem::focusInEvent(QFocusEvent *event)

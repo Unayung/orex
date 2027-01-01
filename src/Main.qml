@@ -1756,6 +1756,7 @@ ApplicationWindow {
                                 onActiveFocusChanged: if (activeFocus) { overview.current = card.pin; card.picked = card.shown }
                                 opacity: card.info.away || cardDrag.active ? 0.4 : 1
                                 fontSize: backend.fontSize
+                                lineHeight: backend.lineHeight
                             }
                             Label {
                                 anchors.centerIn: parent
@@ -2555,6 +2556,16 @@ ApplicationWindow {
                             text: qsTr("Text size")
                             note: qsTr("Ctrl+= and Ctrl+- change it too; Ctrl+0 goes back to 12.")
                             Stepper { from: 6; to: 36; value: backend.fontSize; onMoved: v => backend.fontSize = v }
+                        }
+                        SettingRow {
+                            text: qsTr("Line height")
+                            note: qsTr("Vertical space for each terminal line, as a percentage of the font height.")
+                            Stepper {
+                                from: 100; to: 200; step: 5
+                                value: Math.round(backend.lineHeight * 100)
+                                format: v => qsTr("%1%").arg(v)
+                                onMoved: v => backend.lineHeight = v / 100
+                            }
                         }
                         SettingRow {
                             text: qsTr("Session list width")

@@ -207,7 +207,7 @@ the one on screen, split on the side you drop it on.
 ## Settings
 
 The gear at the bottom of the session list (or Ctrl+,) opens every setting:
-text size, list width, the cursor's thickness and rounded corners, bold text
+text size, line height, list width, the cursor's thickness and rounded corners, bold text
 in bright colors, generated titles, focus following the mouse, desktop
 notifications, copying selections to the clipboard, the folder new sessions
 start in, opening orex at login, keeping empty sessions, how long Undo Close

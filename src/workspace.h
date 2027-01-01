@@ -68,6 +68,8 @@ class Workspace : public QObject {
     Q_PROPERTY(bool focusFollowsMouse READ focusFollowsMouse WRITE setFocusFollowsMouse NOTIFY focusFollowsMouseChanged)
     // The terminals' font size in points, for every pane. Remembered.
     Q_PROPERTY(qreal fontSize READ fontSize WRITE setFontSize NOTIFY fontSizeChanged)
+    // Multiplier on each terminal line's height (1.0 = 100%). Remembered.
+    Q_PROPERTY(qreal lineHeight READ lineHeight WRITE setLineHeight NOTIFY lineHeightChanged)
     // Desktop notifications for programs that need you or finish. Remembered.
     Q_PROPERTY(bool desktopNotifications READ desktopNotifications WRITE setDesktopNotifications NOTIFY settingsChanged)
     // Whether a selection in a pane also goes to the clipboard. Remembered.
@@ -154,6 +156,7 @@ public:
     QVariantList actions() const;
     bool focusFollowsMouse() const { return m_focusFollowsMouse; }
     qreal fontSize() const { return m_fontSize; }
+    qreal lineHeight() const { return m_lineHeight; }
     bool desktopNotifications() const { return m_desktopNotifications; }
     void setDesktopNotifications(bool on);
     bool preferGeneratedTitles() const { return m_preferGenerated; }
@@ -231,6 +234,7 @@ public:
     // Unmutes by the key mutedSessions gives, for sessions not listed now.
     Q_INVOKABLE void unmute(const QString &key);
     void setFontSize(qreal points);
+    void setLineHeight(qreal factor);
     void setFocusFollowsMouse(bool on);
 
     // Connects, then shows the session whose label or ID suffix is
@@ -331,6 +335,7 @@ signals:
     void paneZoomed(const QString &blockId, const QRectF &from, const QRectF &to, bool in);
     void focusFollowsMouseChanged();
     void fontSizeChanged();
+    void lineHeightChanged();
     void settingsChanged();
     void hostAddFinished(bool ok, const QString &message);
     // A right click on a pane: where (pixels of the pane area), and what the
@@ -573,6 +578,7 @@ private:
     QHash<QString, QString> m_agents;
     bool m_focusFollowsMouse = false;
     qreal m_fontSize = 12;
+    qreal m_lineHeight = 1.0;
     bool m_desktopNotifications = true;
     bool m_copyOnSelect = true;
     int m_cursorThickness = 0;
